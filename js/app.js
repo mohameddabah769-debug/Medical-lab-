@@ -7,6 +7,16 @@ class LabApp {
   constructor() {
     this.currentView = "dashboard";
     this.toastTimer = null;
+    this.routes = {
+      "dashboard": "/dashboard",
+      "reception": "/reception",
+      "catalog": "/catalog",
+      "results": "/results",
+      "medical-report": "/medical-report",
+      "finance": "/finance",
+      "settings": "/settings",
+      "staff": "/staff"
+    };
   }
 
   init() {
@@ -31,8 +41,9 @@ class LabApp {
     // 3. ربط الساعة الحية
     this.startLiveClock();
 
-    // 4. ربط أحداث القائمة الجانبية والشريط العلوي
+    // 4. ربط أحداث القائمة الجانبية والشريط العلوي وموجه الروابط
     this.initNavigation();
+    this.initRouter();
     this.initThemeToggle();
     this.initBackupActions();
     this.initModals();
@@ -52,9 +63,9 @@ class LabApp {
       }
     });
 
-    // 7. إذا كان المستخدم مسجلاً، توجيهه للشاشة الافتراضية
+    // 7. إذا كان المستخدم مسجلاً، توجيهه للشاشة الافتراضية أو المسار الحالي
     if (window.store.isAuthenticated()) {
-      this.navigateTo(window.store.state.currentView || "dashboard");
+      this.navigateTo(this.getInitialView(), true, false);
       this.updateSidebarBadges(window.store.state);
     }
   }
@@ -99,7 +110,7 @@ class LabApp {
         if (result.success) {
           this.hideLogin();
           this.updateUserInterfaceForRole();
-          this.navigateTo(window.store.state.currentView || "dashboard");
+          this.navigateTo(this.getInitialView(), true, false);
           this.showToast(`مرحباً بك ${result.user.name} في نظام المختبر`, "success");
           if (passwordInput) passwordInput.value = "";
         } else {
@@ -120,7 +131,7 @@ class LabApp {
         if (result.success) {
           this.hideLogin();
           this.updateUserInterfaceForRole();
-          this.navigateTo(window.store.state.currentView || "dashboard");
+          this.navigateTo(this.getInitialView(), true, false);
           this.showToast(`تم تسجيل الدخول بصلاحية: ${result.user.name}`, "success");
         } else {
           this.showToast(result.message, "error");
@@ -209,7 +220,30 @@ class LabApp {
     }
   }
 
-  navigateTo(viewName, syncStore = true) {
+  initRouter() {
+    window.addEventListener("popstate", (e) => {
+      if (!window.store.isAuthenticated()) return;
+      const viewName = (e.state && e.state.view) || this.getViewFromPath();
+      this.navigateTo(viewName, true, false);
+    });
+  }
+
+  getViewFromPath(pathname = window.location.pathname) {
+    const cleanPath = pathname.replace(/\/+$/, "") || "/";
+    if (cleanPath === "/") return "dashboard";
+    const matched = Object.entries(this.routes).find(([, route]) => route === cleanPath);
+    return matched ? matched[0] : "dashboard";
+  }
+
+  getInitialView() {
+    const cleanPath = window.location.pathname.replace(/\/+$/, "") || "/";
+    if (cleanPath !== "/") {
+      return this.getViewFromPath(cleanPath);
+    }
+    return window.store.state.currentView || "dashboard";
+  }
+
+  navigateTo(viewName, syncStore = true, pushHistory = true) {
     // التحقق من صلاحيات الوصول للموديول
     if (viewName !== "dashboard" && !window.store.hasPermission(viewName)) {
       this.showToast(`عفواً، حسابك الحالي ليس لديه صلاحية الوصول لشاشة (${viewName})`, "error");
@@ -219,6 +253,16 @@ class LabApp {
     this.currentView = viewName;
     if (syncStore) {
       window.store.state.currentView = viewName;
+    }
+
+    // تحديث رابط المتصفح عبر History API
+    const targetPath = this.routes[viewName] || "/dashboard";
+    if (window.location.protocol !== "file:") {
+      if (pushHistory && window.location.pathname !== targetPath) {
+        window.history.pushState({ view: viewName }, "", targetPath);
+      } else if (!pushHistory && window.location.pathname !== targetPath) {
+        window.history.replaceState({ view: viewName }, "", targetPath);
+      }
     }
 
     // تحديث رابط الشريط الجانبي النشط
