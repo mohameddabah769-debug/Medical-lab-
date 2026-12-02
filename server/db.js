@@ -388,8 +388,10 @@ async function initSchema() {
   }
 
   // ترحيل المدى المرجعي المتعدد حسب العمر والنوع والحمل (مثل الهيموجلوبين للأطفال والبالغين والحوامل)
+  const hasCbc = await db.get("SELECT id FROM test_catalog WHERE id = 'test-cbc'");
+  const hasCbcHb = await db.get("SELECT 1 FROM test_parameters WHERE test_id = 'test-cbc' AND param_key = 'hb'");
   const rrRow = await db.get('SELECT COUNT(*) AS c FROM reference_ranges');
-  if ((rrRow?.c || 0) === 0) {
+  if (hasCbc && hasCbcHb && (rrRow?.c || 0) === 0) {
     const rrSql = `
       INSERT INTO reference_ranges (test_id, param_key, gender, age_from, age_to, age_unit, pregnancy, analyzer, low_val, high_val)
       VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
@@ -405,9 +407,9 @@ async function initSchema() {
   const hasCulture = await db.get("SELECT id, result_type FROM test_catalog WHERE id = 'test-urine-culture'");
   if (!hasCulture) {
     await db.run(`
-      INSERT INTO test_catalog (id, code, name_ar, name_en, category, price, tube, result_type, normal_choice, choice_options, active)
-      VALUES ('test-urine-culture', 'UCULT', 'مزرعة بول وحساسية', 'Urine Culture & Sensitivity', 'ميكروبيولوجي', 280, 'كوب معقم (Sterile Cup)', 'culture', '', '[]', 1)
-    `);
+      INSERT INTO test_catalog (id, code, name_ar, name_en, category, price, tube, result_type, normal_choice, choice_options, is_active, created_at)
+      VALUES ('test-urine-culture', 'UCULT', 'مزرعة بول وحساسية', 'Urine Culture & Sensitivity', 'ميكروبيولوجي', 280, 'كوب معقم (Sterile Cup)', 'culture', '', '[]', 1, ?)
+    `, new Date().toISOString());
     await db.run(`
       INSERT INTO test_parameters (test_id, param_key, name, unit, sort_order)
       VALUES ('test-urine-culture', 'culture_report', 'Culture & Sensitivity', '', 1)
