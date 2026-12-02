@@ -16,7 +16,7 @@ const SAMPLE_LABELS = {
   redraw: 'إعادة سحب'
 };
 
-function advanceSample(sample, user, ip) {
+async function advanceSample(sample, user, ip) {
   const idx = SAMPLE_FLOW.indexOf(sample.status);
   if (idx === -1 || idx >= SAMPLE_FLOW.length - 1) {
     return { error: `العينة في حالة "${SAMPLE_LABELS[sample.status] || sample.status}" ولا يمكن نقلها تلقائياً.` };
@@ -37,12 +37,12 @@ function advanceSample(sample, user, ip) {
     receivedAt = now;
   }
 
-  db.prepare(`
+  await db.run(`
     UPDATE samples SET status = ?, collected_by = ?, collected_at = ?, received_by = ?, received_at = ?, updated_at = ?
     WHERE id = ?
-  `).run(nextStatus, collectedBy, collectedAt, receivedBy, receivedAt, now, sample.id);
+  `, nextStatus, collectedBy, collectedAt, receivedBy, receivedAt, now, sample.id);
 
-  logAudit({
+  await logAudit({
     userId: user.id,
     userName: user.name,
     actionType: 'SAMPLE_STATUS_CHANGED',
@@ -53,44 +53,44 @@ function advanceSample(sample, user, ip) {
     ip
   });
 
-  return { sample: db.prepare('SELECT * FROM samples WHERE id = ?').get(sample.id) };
+  return { sample: await db.get('SELECT * FROM samples WHERE id = ?', sample.id) };
 }
 
 // POST /api/samples/scan - مسح أو إدخال باركود العينة لنقلها للمرحلة التالية
-router.post('/scan', authenticateToken, requirePermission('manage_samples', 'تتبع العينات بالباركود'), (req, res) => {
+router.post('/scan', authenticateToken, requirePermission('manage_samples', 'تتبع العينات بالباركود'), async (req, res) => {
   const { barcode } = req.body || {};
   const clean = String(barcode || '').trim();
   if (!clean) return res.status(400).json({ error: 'يرجى إدخال أو مسح باركود العينة.' });
 
-  const sample = db.prepare('SELECT * FROM samples WHERE barcode = ? OR id = ?').get(clean, clean);
+  const sample = await db.get('SELECT * FROM samples WHERE barcode = ? OR id = ?', clean, clean);
   if (!sample) return res.status(404).json({ error: `لم يتم العثور على عينة بالباركود "${clean}".` });
 
-  const result = advanceSample(sample, req.user, req.clientIp);
+  const result = await advanceSample(sample, req.user, req.clientIp);
   if (result.error) return res.status(400).json({ error: result.error });
   res.json({ success: true, sample: result.sample, label: SAMPLE_LABELS[result.sample.status] });
 });
 
 // POST /api/samples/:id/advance
-router.post('/:id/advance', authenticateToken, requirePermission('manage_samples', 'نقل العينة للمرحلة التالية'), (req, res) => {
-  const sample = db.prepare('SELECT * FROM samples WHERE id = ?').get(req.params.id);
+router.post('/:id/advance', authenticateToken, requirePermission('manage_samples', 'نقل العينة للمرحلة التالية'), async (req, res) => {
+  const sample = await db.get('SELECT * FROM samples WHERE id = ?', req.params.id);
   if (!sample) return res.status(404).json({ error: 'العينة غير موجودة.' });
-  const result = advanceSample(sample, req.user, req.clientIp);
+  const result = await advanceSample(sample, req.user, req.clientIp);
   if (result.error) return res.status(400).json({ error: result.error });
   res.json({ success: true, sample: result.sample, label: SAMPLE_LABELS[result.sample.status] });
 });
 
 // POST /api/samples/:id/reject
-router.post('/:id/reject', authenticateToken, requirePermission('manage_samples', 'رفض عينة'), (req, res) => {
-  const sample = db.prepare('SELECT * FROM samples WHERE id = ?').get(req.params.id);
+router.post('/:id/reject', authenticateToken, requirePermission('manage_samples', 'رفض عينة'), async (req, res) => {
+  const sample = await db.get('SELECT * FROM samples WHERE id = ?', req.params.id);
   if (!sample) return res.status(404).json({ error: 'العينة غير موجودة.' });
   const { reason } = req.body || {};
   if (!reason || String(reason).trim().length < 3) {
     return res.status(400).json({ error: 'يرجى كتابة سبب رفض العينة.' });
   }
   const now = new Date().toISOString();
-  db.prepare("UPDATE samples SET status = 'rejected', reject_reason = ?, updated_at = ? WHERE id = ?").run(String(reason).trim(), now, sample.id);
+  await db.run("UPDATE samples SET status = 'rejected', reject_reason = ?, updated_at = ? WHERE id = ?", String(reason).trim(), now, sample.id);
 
-  logAudit({
+  await logAudit({
     userId: req.user.id,
     userName: req.user.name,
     actionType: 'SAMPLE_REJECTED',
@@ -101,16 +101,16 @@ router.post('/:id/reject', authenticateToken, requirePermission('manage_samples'
     reason: String(reason).trim(),
     ip: req.clientIp
   });
-  res.json({ success: true, sample: db.prepare('SELECT * FROM samples WHERE id = ?').get(sample.id) });
+  res.json({ success: true, sample: await db.get('SELECT * FROM samples WHERE id = ?', sample.id) });
 });
 
 // POST /api/samples/:id/redraw
-router.post('/:id/redraw', authenticateToken, requirePermission('manage_samples', 'طلب إعادة سحب عينة'), (req, res) => {
-  const sample = db.prepare('SELECT * FROM samples WHERE id = ?').get(req.params.id);
+router.post('/:id/redraw', authenticateToken, requirePermission('manage_samples', 'طلب إعادة سحب عينة'), async (req, res) => {
+  const sample = await db.get('SELECT * FROM samples WHERE id = ?', req.params.id);
   if (!sample) return res.status(404).json({ error: 'العينة غير موجودة.' });
   const now = new Date().toISOString();
-  db.prepare("UPDATE samples SET status = 'redraw', updated_at = ? WHERE id = ?").run(now, sample.id);
-  logAudit({
+  await db.run("UPDATE samples SET status = 'redraw', updated_at = ? WHERE id = ?", now, sample.id);
+  await logAudit({
     userId: req.user.id,
     userName: req.user.name,
     actionType: 'SAMPLE_REDRAW_REQUESTED',
@@ -120,7 +120,7 @@ router.post('/:id/redraw', authenticateToken, requirePermission('manage_samples'
     newValue: { status: 'redraw' },
     ip: req.clientIp
   });
-  res.json({ success: true, sample: db.prepare('SELECT * FROM samples WHERE id = ?').get(sample.id) });
+  res.json({ success: true, sample: await db.get('SELECT * FROM samples WHERE id = ?', sample.id) });
 });
 
 module.exports = router;

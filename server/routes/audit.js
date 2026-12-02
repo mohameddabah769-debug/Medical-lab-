@@ -5,7 +5,7 @@ const { authenticateToken, requirePermission } = require('../middleware/auth');
 const router = express.Router();
 
 // GET /api/audit - للمدير فقط (غير قابل للتعديل أو الحذف نهائياً)
-router.get('/', authenticateToken, requirePermission('view_audit', 'عرض سجل التدقيق'), (req, res) => {
+router.get('/', authenticateToken, requirePermission('view_audit', 'عرض سجل التدقيق'), async (req, res) => {
   const { userId, actionType, dateFrom, dateTo, limit = 200 } = req.query || {};
   const conditions = [];
   const params = [];
@@ -30,9 +30,9 @@ router.get('/', authenticateToken, requirePermission('view_audit', 'عرض سج�
   const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
   const maxRows = Math.min(1000, Math.max(10, Number(limit) || 200));
 
-  const logs = db.prepare(`SELECT * FROM audit_log ${whereClause} ORDER BY id DESC LIMIT ?`).all(...params, maxRows);
-  const users = db.prepare('SELECT id, name FROM users ORDER BY name').all();
-  const actionTypes = db.prepare('SELECT DISTINCT action_type FROM audit_log ORDER BY action_type').all().map(r => r.action_type);
+  const logs = await db.all(`SELECT * FROM audit_log ${whereClause} ORDER BY id DESC LIMIT ?`, ...params, maxRows);
+  const users = await db.all('SELECT id, name FROM users ORDER BY name');
+  const actionTypes = (await db.all('SELECT DISTINCT action_type FROM audit_log ORDER BY action_type')).map(r => r.action_type);
 
   res.json({ logs, users, actionTypes });
 });

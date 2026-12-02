@@ -1,18 +1,24 @@
 const fs = require('fs');
 const path = require('path');
-const { db, BACKUP_DIR, getSetting } = require('./db');
+const { db, IS_TURSO, BACKUP_DIR, getSetting, setSetting } = require('./db');
 
-function createDatabaseBackup(label = 'auto') {
+async function createDatabaseBackup(label = 'auto') {
   const now = new Date();
   const datePart = now.toISOString().replace(/[:.]/g, '-').slice(0, 19);
+
+  if (IS_TURSO) {
+    const fileName = `labcore-backup-${label}-${datePart}.json`;
+    const targetPath = path.join(BACKUP_DIR, fileName);
+    const snapshot = await exportFullJson();
+    fs.writeFileSync(targetPath, JSON.stringify(snapshot, null, 2), 'utf8');
+    return { fileName, path: targetPath, createdAt: now.toISOString() };
+  }
+
   const fileName = `labcore-backup-${label}-${datePart}.db`;
   const targetPath = path.join(BACKUP_DIR, fileName);
-
-  // SQLite atomic online backup via VACUUM INTO
   const escaped = targetPath.replace(/'/g, "''");
-  db.exec(`VACUUM INTO '${escaped}'`);
+  await db.exec(`VACUUM INTO '${escaped}'`);
 
-  // الاحتفاظ بآخر 30 نسخة تلقائية فقط لتوفير المساحة
   const files = fs.readdirSync(BACKUP_DIR)
     .filter(f => f.startsWith('labcore-backup-auto-') && f.endsWith('.db'))
     .sort()
@@ -25,14 +31,13 @@ function createDatabaseBackup(label = 'auto') {
 }
 
 function scheduleDailyBackup() {
-  const runIfDue = () => {
+  const runIfDue = async () => {
     const today = new Date().toISOString().slice(0, 10);
-    const lastBackup = getSetting('lastAutoBackupDate');
+    const lastBackup = await getSetting('lastAutoBackupDate');
     if (lastBackup !== today) {
       try {
-        createDatabaseBackup('auto');
-        const { setSetting } = require('./db');
-        setSetting('lastAutoBackupDate', today);
+        await createDatabaseBackup('auto');
+        await setSetting('lastAutoBackupDate', today);
         console.log(`[Backup] Automatic daily backup created for ${today}`);
       } catch (err) {
         console.error('[Backup] Daily backup failed:', err.message);
@@ -41,20 +46,21 @@ function scheduleDailyBackup() {
   };
 
   runIfDue();
-  // فحص كل 6 ساعات
   setInterval(runIfDue, 6 * 60 * 60 * 1000);
 }
 
-function exportFullJson() {
-  const versionRow = db.prepare("SELECT value FROM schema_meta WHERE key = 'data_version'").get();
-  const settingsRows = db.prepare('SELECT key, value FROM lab_settings').all();
+async function exportFullJson() {
+  const versionRow = await db.get("SELECT value FROM schema_meta WHERE key = 'data_version'");
+  const settingsRows = await db.all('SELECT key, value FROM lab_settings');
   const settings = {};
   for (const r of settingsRows) {
     try { settings[r.key] = JSON.parse(r.value); } catch { settings[r.key] = r.value; }
   }
 
-  // لا يتم تصدير كلمات المرور المشفرة أو النصية أبداً في ملف التصدير العام أو نصدر فقط البيانات الآمنة
-  const users = db.prepare('SELECT id, name, username, role_id, phone, email, status, custom_permissions, joined_date, created_at FROM users').all();
+  const users = await db.all('SELECT id, name, username, role_id, phone, email, status, custom_permissions, joined_date, created_at FROM users');
+  const allParams = await db.all('SELECT * FROM test_parameters ORDER BY sort_order');
+  const allRanges = await db.all('SELECT * FROM reference_ranges');
+  const testRows = await db.all('SELECT * FROM test_catalog');
 
   return {
     exportVersion: versionRow ? versionRow.value : '2.0.0',
@@ -62,29 +68,29 @@ function exportFullJson() {
     app: 'LabCore Pro LIS',
     labProfile: settings.labProfile || {},
     settings,
-    roles: db.prepare('SELECT * FROM roles').all().map(r => ({ ...r, permissions: JSON.parse(r.permissions) })),
+    roles: (await db.all('SELECT * FROM roles')).map(r => ({ ...r, permissions: JSON.parse(r.permissions) })),
     users,
-    tests: db.prepare('SELECT * FROM test_catalog').all().map(t => ({
+    tests: testRows.map(t => ({
       ...t,
       choice_options: t.choice_options ? JSON.parse(t.choice_options) : null,
-      parameters: db.prepare('SELECT * FROM test_parameters WHERE test_id = ? ORDER BY sort_order').all(t.id),
-      reference_ranges: db.prepare('SELECT * FROM reference_ranges WHERE test_id = ?').all(t.id)
+      parameters: allParams.filter(p => p.test_id === t.id),
+      reference_ranges: allRanges.filter(r => r.test_id === t.id)
     })),
-    packages: db.prepare('SELECT * FROM packages').all().map(p => ({ ...p, test_ids: JSON.parse(p.test_ids) })),
-    contracts: db.prepare('SELECT * FROM contracts').all(),
-    doctors: db.prepare('SELECT * FROM doctors').all(),
-    patients: db.prepare('SELECT * FROM patients').all(),
-    orders: db.prepare('SELECT * FROM orders').all().map(o => ({
+    packages: (await db.all('SELECT * FROM packages')).map(p => ({ ...p, test_ids: JSON.parse(p.test_ids) })),
+    contracts: await db.all('SELECT * FROM contracts'),
+    doctors: await db.all('SELECT * FROM doctors'),
+    patients: await db.all('SELECT * FROM patients'),
+    orders: (await db.all('SELECT * FROM orders')).map(o => ({
       ...o,
       requested_items: JSON.parse(o.requested_items),
       tests_requested: JSON.parse(o.tests_requested)
     })),
-    order_results: db.prepare('SELECT * FROM order_results').all(),
-    samples: db.prepare('SELECT * FROM samples').all(),
-    payments: db.prepare('SELECT * FROM payments').all(),
-    expenses: db.prepare('SELECT * FROM expenses').all(),
-    reagents: db.prepare('SELECT * FROM reagents').all(),
-    qc_logs: db.prepare('SELECT * FROM qc_logs').all()
+    order_results: await db.all('SELECT * FROM order_results'),
+    samples: await db.all('SELECT * FROM samples'),
+    payments: await db.all('SELECT * FROM payments'),
+    expenses: await db.all('SELECT * FROM expenses'),
+    reagents: await db.all('SELECT * FROM reagents'),
+    qc_logs: await db.all('SELECT * FROM qc_logs')
   };
 }
 

@@ -1,5 +1,6 @@
 const path = require('path');
 const express = require('express');
+const { ready } = require('./db');
 const { seedDatabaseIfEmpty } = require('./seed');
 const { scheduleDailyBackup } = require('./backup');
 
@@ -23,8 +24,11 @@ app.use(express.json({ limit: '15mb' }));
 app.use(express.urlencoded({ extended: true }));
 
 // تهيئة قاعدة البيانات والبيانات الأولية وتشغيل النسخ الاحتياطي اليومي
-seedDatabaseIfEmpty();
-scheduleDailyBackup();
+const bootPromise = (async () => {
+  await ready;
+  await seedDatabaseIfEmpty();
+  scheduleDailyBackup();
+})();
 
 // نقاط النهاية للخادم (API)
 app.use('/api/auth', authRoutes);
@@ -58,8 +62,13 @@ app.get('*', (req, res) => {
   res.sendFile(path.join(__dirname, '..', 'public', 'index.html'));
 });
 
-app.listen(PORT, '0.0.0.0', () => {
-  console.log(`========================================================`);
-  console.log(`  LabCore Pro LIS Server running on http://localhost:${PORT}`);
-  console.log(`========================================================`);
+bootPromise.then(() => {
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`========================================================`);
+    console.log(`  LabCore Pro LIS Server running on http://localhost:${PORT}`);
+    console.log(`========================================================`);
+  });
+}).catch((err) => {
+  console.error('Failed to initialize database:', err);
+  process.exit(1);
 });

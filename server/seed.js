@@ -46,19 +46,29 @@ function loadLegacySeedData() {
   return ctx.window.SEED_DATA || null;
 }
 
-function seedDatabaseIfEmpty() {
-  const userCount = db.prepare('SELECT COUNT(*) AS cnt FROM users').get().cnt;
-  const testCount = db.prepare('SELECT COUNT(*) AS cnt FROM test_catalog').get().cnt;
+async function seedDatabaseIfEmpty() {
+  const userRow = await db.get('SELECT COUNT(*) AS cnt FROM users');
+  const testRow = await db.get('SELECT COUNT(*) AS cnt FROM test_catalog');
+  const userCount = userRow?.cnt || 0;
+  const testCount = testRow?.cnt || 0;
 
   if (userCount > 0 && testCount > 0) return;
 
   const legacy = loadLegacySeedData();
   const now = new Date().toISOString();
 
-  db.exec('BEGIN');
-  try {
+  await db.transaction(async (tx) => {
+    const getS = async (k) => {
+      const r = await tx.get('SELECT value FROM lab_settings WHERE key = ?', k);
+      if (!r) return null;
+      try { return JSON.parse(r.value); } catch { return r.value; }
+    };
+    const setS = async (k, v) => {
+      await tx.run('INSERT OR REPLACE INTO lab_settings (key, value) VALUES (?, ?)', k, typeof v === 'string' ? v : JSON.stringify(v));
+    };
+
     // 1. Lab settings
-    if (!getSetting('labProfile')) {
+    if (!(await getS('labProfile'))) {
       const profile = legacy ? legacy.labProfile : {
         nameAr: 'معمل سيرم للتحاليل الطبية',
         nameEn: 'Serum Medical Laboratory',
@@ -70,20 +80,12 @@ function seedDatabaseIfEmpty() {
         email: 'serum.lab@gmail.com',
         footerNotice: 'النتائج معتمدة إلكترونياً ومطابقة لمعايير الجودة.'
       };
-      setSetting('labProfile', profile);
+      await setS('labProfile', profile);
     }
-    if (getSetting('inactivityTimeoutMinutes') === null) {
-      setSetting('inactivityTimeoutMinutes', 30);
-    }
-    if (getSetting('maxDiscountPercent') === null) {
-      setSetting('maxDiscountPercent', 25);
-    }
-    if (getSetting('ptNormalMean') === null) {
-      setSetting('ptNormalMean', 12.0);
-    }
-    if (getSetting('ptIsi') === null) {
-      setSetting('ptIsi', 1.1);
-    }
+    if ((await getS('inactivityTimeoutMinutes')) === null) await setS('inactivityTimeoutMinutes', 30);
+    if ((await getS('maxDiscountPercent')) === null) await setS('maxDiscountPercent', 25);
+    if ((await getS('ptNormalMean')) === null) await setS('ptNormalMean', 12.0);
+    if ((await getS('ptIsi')) === null) await setS('ptIsi', 1.1);
 
     // 2. Roles
     const roleTitles = {
@@ -92,37 +94,27 @@ function seedDatabaseIfEmpty() {
       receptionist: { title: 'مسؤول استقبال وخدمة عملاء', color: '#d97706' },
       accountant: { title: 'محاسب ومسؤول الخزينة', color: '#7c3aed' }
     };
-    const insertRole = db.prepare('INSERT OR IGNORE INTO roles (id, title, color, permissions) VALUES (?, ?, ?, ?)');
     for (const [roleId, perms] of Object.entries(ACTION_PERMISSIONS)) {
-      insertRole.run(roleId, roleTitles[roleId].title, roleTitles[roleId].color, JSON.stringify(perms));
+      await tx.run('INSERT OR IGNORE INTO roles (id, title, color, permissions) VALUES (?, ?, ?, ?)',
+        roleId, roleTitles[roleId].title, roleTitles[roleId].color, JSON.stringify(perms));
     }
 
     // 3. Users (hashed passwords with bcrypt)
     if (userCount === 0) {
-      const insertUser = db.prepare(`
-        INSERT INTO users (id, name, username, password_hash, role_id, phone, email, status, joined_date, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)
-      `);
       const staffList = (legacy && legacy.staff) ? legacy.staff : [
         { id: 'STAFF-101', name: 'أ.د أحمد المراغي', username: 'dr_ahmed', password: 'admin123', role: 'director', phone: '01061615225', email: 'serum.lab@gmail.com', joinedDate: '2024-01-15' }
       ];
       for (const s of staffList) {
         const hash = bcrypt.hashSync(s.password || 'admin123', 10);
-        insertUser.run(s.id, s.name, s.username, hash, s.role, s.phone || '', s.email || '', s.joinedDate || now.slice(0, 10), now);
+        await tx.run(`
+          INSERT INTO users (id, name, username, password_hash, role_id, phone, email, status, joined_date, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)
+        `, s.id, s.name, s.username, hash, s.role, s.phone || '', s.email || '', s.joinedDate || now.slice(0, 10), now);
       }
     }
 
     // 4. Test Catalog (52 tests) + Parameters
     if (testCount === 0 && legacy && Array.isArray(legacy.tests)) {
-      const insertTest = db.prepare(`
-        INSERT OR IGNORE INTO test_catalog (id, code, name_ar, name_en, category, tube, price, result_type, choice_options, normal_choice, is_active, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
-      `);
-      const insertParam = db.prepare(`
-        INSERT INTO test_parameters (test_id, param_key, name, unit, min_val, max_val, female_min, female_max, precision_digits, sort_order)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `);
-
       const choiceCodes = new Set(['URINE', 'STOOL', 'HCV', 'HBSAG', 'PREG', 'HPYLORI', 'BLOOD_GRP', 'WIDAL', 'BRUCELLA', 'RF', 'CRP', 'ASOT']);
 
       for (const t of legacy.tests) {
@@ -132,15 +124,19 @@ function seedDatabaseIfEmpty() {
         const cOpts = isChoice ? JSON.stringify(['سلبي', 'إيجابي', 'أثر', '+1', '+2', '+3']) : null;
         const nChoice = isChoice ? 'سلبي' : null;
 
-        insertTest.run(t.id, t.code, t.nameAr, t.nameEn || t.code, t.category || 'عام', t.tube || 'Serum', Number(t.price) || 0, rType, cOpts, nChoice, now);
+        await tx.run(`
+          INSERT OR IGNORE INTO test_catalog (id, code, name_ar, name_en, category, tube, price, result_type, choice_options, normal_choice, is_active, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+        `, t.id, t.code, t.nameAr, t.nameEn || t.code, t.category || 'عام', t.tube || 'Serum', Number(t.price) || 0, rType, cOpts, nChoice, now);
 
         if (Array.isArray(t.parameters)) {
-          t.parameters.forEach((p, idx) => {
-            insertParam.run(
-              t.id,
-              p.key,
-              p.name,
-              p.unit || '',
+          for (let idx = 0; idx < t.parameters.length; idx++) {
+            const p = t.parameters[idx];
+            await tx.run(`
+              INSERT INTO test_parameters (test_id, param_key, name, unit, min_val, max_val, female_min, female_max, precision_digits, sort_order)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            `,
+              t.id, p.key, p.name, p.unit || '',
               p.min !== undefined ? p.min : null,
               p.max !== undefined ? p.max : null,
               p.femaleMin !== undefined ? p.femaleMin : null,
@@ -148,35 +144,29 @@ function seedDatabaseIfEmpty() {
               p.precision !== undefined ? p.precision : 1,
               idx
             );
-          });
+          }
         }
       }
     }
 
     // 5. Packages (6 packages)
-    const pkgCount = db.prepare('SELECT COUNT(*) AS cnt FROM packages').get().cnt;
-    if (pkgCount === 0 && legacy && Array.isArray(legacy.packages)) {
-      const insertPkg = db.prepare('INSERT OR IGNORE INTO packages (id, name_ar, name_en, description, price, active, test_ids) VALUES (?, ?, ?, ?, ?, ?, ?)');
+    const pkgRow = await tx.get('SELECT COUNT(*) AS cnt FROM packages');
+    if ((pkgRow?.cnt || 0) === 0 && legacy && Array.isArray(legacy.packages)) {
       for (const p of legacy.packages) {
-        insertPkg.run(p.id, p.nameAr, p.nameEn || '', p.description || '', Number(p.price) || 0, p.active === false ? 0 : 1, JSON.stringify(p.testIds || []));
+        await tx.run('INSERT OR IGNORE INTO packages (id, name_ar, name_en, description, price, active, test_ids) VALUES (?, ?, ?, ?, ?, ?, ?)',
+          p.id, p.nameAr, p.nameEn || '', p.description || '', Number(p.price) || 0, p.active === false ? 0 : 1, JSON.stringify(p.testIds || []));
       }
     }
 
     // 6. Contracts
-    const contCount = db.prepare('SELECT COUNT(*) AS cnt FROM contracts').get().cnt;
-    if (contCount === 0 && legacy && Array.isArray(legacy.contracts)) {
-      const insertCont = db.prepare('INSERT OR IGNORE INTO contracts (id, name, discount_percent, patient_share_percent, active) VALUES (?, ?, ?, ?, 1)');
+    const contRow = await tx.get('SELECT COUNT(*) AS cnt FROM contracts');
+    if ((contRow?.cnt || 0) === 0 && legacy && Array.isArray(legacy.contracts)) {
       for (const c of legacy.contracts) {
-        insertCont.run(c.id, c.name, Number(c.discountPercent) || 0, Number(c.patientSharePercent) || 0);
+        await tx.run('INSERT OR IGNORE INTO contracts (id, name, discount_percent, patient_share_percent, active) VALUES (?, ?, ?, ?, 1)',
+          c.id, c.name, Number(c.discountPercent) || 0, Number(c.patientSharePercent) || 0);
       }
     }
-
-    db.exec('COMMIT');
-  } catch (err) {
-    db.exec('ROLLBACK');
-    console.error('Seed error:', err);
-    throw err;
-  }
+  });
 }
 
 module.exports = {

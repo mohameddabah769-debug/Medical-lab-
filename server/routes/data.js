@@ -5,8 +5,15 @@ const LabTotals = require('../../shared/totals');
 
 const router = express.Router();
 
-function loadFullCatalog() {
-  const tests = db.prepare('SELECT * FROM test_catalog ORDER BY category, name_ar').all().map(t => ({
+async function loadFullCatalog() {
+  const [testRows, paramRows, rangeRows, pkgRows] = await Promise.all([
+    db.all('SELECT * FROM test_catalog ORDER BY category, name_ar'),
+    db.all('SELECT * FROM test_parameters ORDER BY sort_order'),
+    db.all('SELECT * FROM reference_ranges'),
+    db.all('SELECT * FROM packages ORDER BY name_ar')
+  ]);
+
+  const tests = testRows.map(t => ({
     ...t,
     nameAr: t.name_ar,
     nameEn: t.name_en,
@@ -16,7 +23,7 @@ function loadFullCatalog() {
     isActive: t.is_active === 1,
     isCalculated: t.is_calculated === 1,
     formulaKey: t.formula_key,
-    parameters: db.prepare('SELECT * FROM test_parameters WHERE test_id = ? ORDER BY sort_order').all(t.id).map(p => ({
+    parameters: paramRows.filter(p => p.test_id === t.id).map(p => ({
       ...p,
       key: p.param_key,
       min: p.min_val,
@@ -29,10 +36,10 @@ function loadFullCatalog() {
       criticalHigh: p.critical_high,
       precision: p.precision_digits
     })),
-    referenceRanges: db.prepare('SELECT * FROM reference_ranges WHERE test_id = ?').all(t.id)
+    referenceRanges: rangeRows.filter(r => r.test_id === t.id)
   }));
 
-  const packages = db.prepare('SELECT * FROM packages ORDER BY name_ar').all().map(p => ({
+  const packages = pkgRows.map(p => ({
     ...p,
     nameAr: p.name_ar,
     nameEn: p.name_en,
@@ -43,9 +50,11 @@ function loadFullCatalog() {
   return { tests, packages };
 }
 
-function hydrateOrder(o, tests, packages) {
+async function hydrateOrder(o, tests, packages, preloaded = null) {
   const reqItems = JSON.parse(o.requested_items || '[]');
-  const payments = db.prepare('SELECT * FROM payments WHERE order_id = ? ORDER BY created_at ASC').all(o.id);
+  const payments = preloaded
+    ? (preloaded.paymentsByOrder.get(o.id) || [])
+    : await db.all('SELECT * FROM payments WHERE order_id = ? ORDER BY created_at ASC', o.id);
   const totals = LabTotals.computeOrderTotals({
     requestedItems: reqItems,
     testsCatalog: tests,
@@ -56,7 +65,9 @@ function hydrateOrder(o, tests, packages) {
     payments
   });
 
-  const resultRows = db.prepare('SELECT * FROM order_results WHERE order_id = ?').all(o.id);
+  const resultRows = preloaded
+    ? (preloaded.resultsByOrder.get(o.id) || [])
+    : await db.all('SELECT * FROM order_results WHERE order_id = ?', o.id);
   const results = {};
   const resultMeta = {};
   for (const r of resultRows) {
@@ -72,7 +83,9 @@ function hydrateOrder(o, tests, packages) {
     };
   }
 
-  const samples = db.prepare('SELECT * FROM samples WHERE order_id = ?').all(o.id);
+  const samples = preloaded
+    ? (preloaded.samplesByOrder.get(o.id) || [])
+    : await db.all('SELECT * FROM samples WHERE order_id = ?', o.id);
 
   return {
     id: o.id,
@@ -117,12 +130,51 @@ function hydrateOrder(o, tests, packages) {
 }
 
 // GET /api/bootstrap - تحميل بيانات النظام كاملة من السيرفر حسب صلاحية المستخدم
-router.get('/bootstrap', authenticateToken, (req, res) => {
-  const { tests, packages } = loadFullCatalog();
+router.get('/bootstrap', authenticateToken, async (req, res) => {
+  const { tests, packages } = await loadFullCatalog();
   const canSeeFinances = req.permissions.includes('view_finance') || req.permissions.includes('view_dashboard_finances');
   const canSeeStaff = req.permissions.includes('view_staff');
 
-  const patients = db.prepare('SELECT * FROM patients ORDER BY created_at DESC').all().map(p => ({
+  const [
+    patientRows, rawOrders, allPayments, allResults, allSamples,
+    contractRows, doctors, expenses, roleRows, staffRows,
+    reagents, dayCloses,
+    labProfile, inactivityTimeoutMinutes, maxDiscountPercent, ptNormalMean, ptIsi
+  ] = await Promise.all([
+    db.all('SELECT * FROM patients ORDER BY created_at DESC'),
+    db.all('SELECT * FROM orders ORDER BY created_at DESC'),
+    db.all('SELECT * FROM payments ORDER BY created_at ASC'),
+    db.all('SELECT * FROM order_results'),
+    db.all('SELECT * FROM samples'),
+    db.all('SELECT * FROM contracts'),
+    db.all('SELECT * FROM doctors'),
+    canSeeFinances ? db.all('SELECT * FROM expenses ORDER BY date DESC, created_at DESC') : Promise.resolve([]),
+    db.all('SELECT * FROM roles'),
+    canSeeStaff ? db.all('SELECT id, name, username, role_id AS role, phone, email, status, custom_permissions, joined_date AS joinedDate FROM users') : Promise.resolve([]),
+    req.permissions.includes('view_reagents') ? db.all('SELECT * FROM reagents') : Promise.resolve([]),
+    canSeeFinances ? db.all('SELECT * FROM day_closes ORDER BY close_date DESC') : Promise.resolve([]),
+    getSetting('labProfile', {}),
+    getSetting('inactivityTimeoutMinutes', 30),
+    getSetting('maxDiscountPercent', 25),
+    getSetting('ptNormalMean', 12.0),
+    getSetting('ptIsi', 1.1)
+  ]);
+
+  const groupByOrder = (rows) => {
+    const map = new Map();
+    for (const r of rows) {
+      if (!map.has(r.order_id)) map.set(r.order_id, []);
+      map.get(r.order_id).push(r);
+    }
+    return map;
+  };
+  const preloaded = {
+    paymentsByOrder: groupByOrder(allPayments),
+    resultsByOrder: groupByOrder(allResults),
+    samplesByOrder: groupByOrder(allSamples)
+  };
+
+  const patients = patientRows.map(p => ({
     id: p.id,
     name: p.name,
     age: p.age,
@@ -137,40 +189,30 @@ router.get('/bootstrap', authenticateToken, (req, res) => {
     createdAt: p.created_at
   }));
 
-  const rawOrders = db.prepare('SELECT * FROM orders ORDER BY created_at DESC').all();
-  const orders = rawOrders.map(o => hydrateOrder(o, tests, packages));
-
-  const contracts = db.prepare('SELECT * FROM contracts').all().map(c => ({
+  const orders = await Promise.all(rawOrders.map(o => hydrateOrder(o, tests, packages, preloaded)));
+  const contracts = contractRows.map(c => ({
     id: c.id,
     name: c.name,
     discountPercent: c.discount_percent,
     patientSharePercent: c.patient_share_percent,
     active: c.active === 1
   }));
-
-  const doctors = db.prepare('SELECT * FROM doctors').all();
-  const expenses = canSeeFinances ? db.prepare('SELECT * FROM expenses ORDER BY date DESC, created_at DESC').all() : [];
-  const roles = db.prepare('SELECT * FROM roles').all().map(r => ({
+  const roles = roleRows.map(r => ({
     ...r,
     permissions: JSON.parse(r.permissions || '[]')
   }));
-
-  let staff = [];
-  if (canSeeStaff) {
-    staff = db.prepare('SELECT id, name, username, role_id AS role, phone, email, status, custom_permissions, joined_date AS joinedDate FROM users').all()
-      .map(u => ({
-        ...u,
-        customPermissions: u.custom_permissions ? JSON.parse(u.custom_permissions) : null
-      }));
-  }
+  const staff = staffRows.map(u => ({
+    ...u,
+    customPermissions: u.custom_permissions ? JSON.parse(u.custom_permissions) : null
+  }));
 
   res.json({
-    labProfile: getSetting('labProfile', {}),
+    labProfile,
     settings: {
-      inactivityTimeoutMinutes: Number(getSetting('inactivityTimeoutMinutes', 30)) || 30,
-      maxDiscountPercent: Number(getSetting('maxDiscountPercent', 25)) || 25,
-      ptNormalMean: Number(getSetting('ptNormalMean', 12.0)) || 12.0,
-      ptIsi: Number(getSetting('ptIsi', 1.1)) || 1.1
+      inactivityTimeoutMinutes: Number(inactivityTimeoutMinutes) || 30,
+      maxDiscountPercent: Number(maxDiscountPercent) || 25,
+      ptNormalMean: Number(ptNormalMean) || 12.0,
+      ptIsi: Number(ptIsi) || 1.1
     },
     tests,
     packages,
@@ -181,63 +223,64 @@ router.get('/bootstrap', authenticateToken, (req, res) => {
     expenses,
     roles,
     staff,
-    reagents: req.permissions.includes('view_reagents') ? db.prepare('SELECT * FROM reagents').all() : [],
-    dayCloses: canSeeFinances ? db.prepare('SELECT * FROM day_closes ORDER BY close_date DESC').all() : []
+    reagents,
+    dayCloses
   });
 });
 
 // PUT /api/settings
-router.put('/settings', authenticateToken, requirePermission('manage_settings', 'تعديل إعدادات المعمل'), (req, res) => {
+router.put('/settings', authenticateToken, requirePermission('manage_settings', 'تعديل إعدادات المعمل'), async (req, res) => {
   const { labProfile, inactivityTimeoutMinutes, maxDiscountPercent, ptNormalMean, ptIsi } = req.body || {};
-  const oldProfile = getSetting('labProfile', {});
+  const oldProfile = await getSetting('labProfile', {});
 
   if (labProfile && typeof labProfile === 'object') {
-    setSetting('labProfile', { ...oldProfile, ...labProfile });
+    await setSetting('labProfile', { ...oldProfile, ...labProfile });
   }
   if (inactivityTimeoutMinutes !== undefined) {
     const mins = Math.max(1, Math.min(480, Number(inactivityTimeoutMinutes) || 30));
-    setSetting('inactivityTimeoutMinutes', mins);
+    await setSetting('inactivityTimeoutMinutes', mins);
   }
   if (maxDiscountPercent !== undefined) {
     const disc = Math.max(0, Math.min(100, Number(maxDiscountPercent) || 0));
-    setSetting('maxDiscountPercent', disc);
+    await setSetting('maxDiscountPercent', disc);
   }
-  if (ptNormalMean !== undefined) setSetting('ptNormalMean', Number(ptNormalMean) || 12.0);
-  if (ptIsi !== undefined) setSetting('ptIsi', Number(ptIsi) || 1.1);
+  if (ptNormalMean !== undefined) await setSetting('ptNormalMean', Number(ptNormalMean) || 12.0);
+  if (ptIsi !== undefined) await setSetting('ptIsi', Number(ptIsi) || 1.1);
 
-  logAudit({
+  const newProfile = await getSetting('labProfile', {});
+  await logAudit({
     userId: req.user.id,
     userName: req.user.name,
     actionType: 'SETTINGS_UPDATED',
     entityType: 'settings',
     entityId: 'labProfile',
     oldValue: oldProfile,
-    newValue: getSetting('labProfile', {}),
+    newValue: newProfile,
     ip: req.clientIp
   });
 
-  res.json({ success: true, labProfile: getSetting('labProfile', {}) });
+  res.json({ success: true, labProfile: newProfile });
 });
 
 // GET /api/verify/:code - التحقق من صحة تقرير برقم التحقق أو الباركود أو رقم الطلب
-router.get('/verify/:code', (req, res) => {
+router.get('/verify/:code', async (req, res) => {
   const code = String(req.params.code || '').trim();
   if (!code) return res.status(400).json({ valid: false, error: 'يرجى إدخال رمز التحقق أو الباركود.' });
 
-  const row = db.prepare(`
+  const row = await db.get(`
     SELECT o.id, o.barcode, o.status, o.validated_at, o.validated_by, o.verification_hash, o.tests_requested,
            p.name AS patient_name
     FROM orders o
     LEFT JOIN patients p ON p.id = o.patient_id
     WHERE o.verification_hash = ? OR o.id = ? OR o.barcode = ?
     LIMIT 1
-  `).get(code, code, code);
+  `, code, code, code);
 
   if (!row) {
     return res.status(404).json({ valid: false, error: 'لم يتم العثور على أي تقرير مطابق لهذا الرمز.' });
   }
 
-  const lab = getSetting('labProfile', {});
+  const lab = await getSetting('labProfile', {});
   const testsArr = JSON.parse(row.tests_requested || '[]');
   res.json({
     valid: row.status === 'validated',

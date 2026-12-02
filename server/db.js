@@ -1,6 +1,6 @@
 const fs = require('fs');
 const path = require('path');
-const { DatabaseSync } = require('node:sqlite');
+const { createClient } = require('@libsql/client');
 
 const DATA_DIR = path.join(__dirname, '..', 'data');
 const BACKUP_DIR = path.join(DATA_DIR, 'backups');
@@ -9,13 +9,65 @@ if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
 if (!fs.existsSync(BACKUP_DIR)) fs.mkdirSync(BACKUP_DIR, { recursive: true });
 
 const DB_PATH = path.join(DATA_DIR, 'labcore.db');
-const db = new DatabaseSync(DB_PATH);
+const IS_TURSO = Boolean(process.env.TURSO_DATABASE_URL);
+const client = IS_TURSO
+  ? createClient({
+      url: process.env.TURSO_DATABASE_URL,
+      authToken: process.env.TURSO_AUTH_TOKEN
+    })
+  : createClient({
+      url: `file:${DB_PATH}`
+    });
 
-db.exec('PRAGMA journal_mode = WAL;');
-db.exec('PRAGMA foreign_keys = ON;');
+function normalizeArgs(args) {
+  if (args.length === 1 && Array.isArray(args[0])) return args[0];
+  return args.map(a => (a === undefined ? null : a));
+}
 
-function initSchema() {
-  db.exec(`
+function wrapExecutor(execObj) {
+  return {
+    async get(sql, ...args) {
+      const r = await execObj.execute({ sql, args: normalizeArgs(args) });
+      return r.rows[0];
+    },
+    async all(sql, ...args) {
+      const r = await execObj.execute({ sql, args: normalizeArgs(args) });
+      return r.rows;
+    },
+    async run(sql, ...args) {
+      const r = await execObj.execute({ sql, args: normalizeArgs(args) });
+      return { changes: r.rowsAffected, lastInsertRowid: r.lastInsertRowid };
+    }
+  };
+}
+
+const db = {
+  ...wrapExecutor(client),
+  IS_TURSO,
+  client,
+  async exec(sql) {
+    return client.executeMultiple(sql);
+  },
+  async transaction(fn) {
+    const tx = await client.transaction('write');
+    try {
+      const res = await fn(wrapExecutor(tx));
+      await tx.commit();
+      return res;
+    } catch (err) {
+      try { await tx.rollback(); } catch (_) {}
+      throw err;
+    }
+  }
+};
+
+async function initSchema() {
+  if (!IS_TURSO) {
+    await db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
+  } else {
+    await db.exec('PRAGMA foreign_keys = ON;');
+  }
+  await db.exec(`
     CREATE TABLE IF NOT EXISTS schema_meta (
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL
@@ -317,7 +369,7 @@ function initSchema() {
     );
   `);
 
-  db.prepare("INSERT OR IGNORE INTO schema_meta (key, value) VALUES ('data_version', '2.0.0')").run();
+  await db.run("INSERT OR IGNORE INTO schema_meta (key, value) VALUES ('data_version', '2.0.0')");
 
   // تعيين القيم الحرجة القياسية الافتراضية (لمراجعة طبيب المعمل) إن لم تكن محددة مسبقاً
   const criticalDefaults = [
@@ -331,69 +383,68 @@ function initSchema() {
     { key: 'inr', low: null, high: 5.0 },
     { key: 'creat', low: null, high: 7.0 }
   ];
-  const updCrit = db.prepare('UPDATE test_parameters SET critical_low = ?, critical_high = ? WHERE LOWER(param_key) = ? AND critical_low IS NULL AND critical_high IS NULL');
   for (const c of criticalDefaults) {
-    updCrit.run(c.low, c.high, c.key);
+    await db.run('UPDATE test_parameters SET critical_low = ?, critical_high = ? WHERE LOWER(param_key) = ? AND critical_low IS NULL AND critical_high IS NULL', c.low, c.high, c.key);
   }
 
   // ترحيل المدى المرجعي المتعدد حسب العمر والنوع والحمل (مثل الهيموجلوبين للأطفال والبالغين والحوامل)
-  const rrCount = db.prepare('SELECT COUNT(*) AS c FROM reference_ranges').get().c;
-  if (rrCount === 0) {
-    const insRR = db.prepare(`
+  const rrRow = await db.get('SELECT COUNT(*) AS c FROM reference_ranges');
+  if ((rrRow?.c || 0) === 0) {
+    const rrSql = `
       INSERT INTO reference_ranges (test_id, param_key, gender, age_from, age_to, age_unit, pregnancy, analyzer, low_val, high_val)
       VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
-    `);
+    `;
     // هيموجلوبين: طفل (1-12 سنة) 11.0-13.5، ذكر بالغ 13.0-17.5، أنثى بالغة 12.0-15.5، أنثى حامل 11.0-14.0
-    insRR.run('test-cbc', 'hb', 'any', 1, 12, 'years', 'any', 11.0, 13.5);
-    insRR.run('test-cbc', 'hb', 'male', 13, 120, 'years', 'any', 13.0, 17.5);
-    insRR.run('test-cbc', 'hb', 'female', 13, 120, 'years', 'any', 12.0, 15.5);
-    insRR.run('test-cbc', 'hb', 'female', 13, 60, 'years', 'yes', 11.0, 14.0);
+    await db.run(rrSql, 'test-cbc', 'hb', 'any', 1, 12, 'years', 'any', 11.0, 13.5);
+    await db.run(rrSql, 'test-cbc', 'hb', 'male', 13, 120, 'years', 'any', 13.0, 17.5);
+    await db.run(rrSql, 'test-cbc', 'hb', 'female', 13, 120, 'years', 'any', 12.0, 15.5);
+    await db.run(rrSql, 'test-cbc', 'hb', 'female', 13, 60, 'years', 'yes', 11.0, 14.0);
   }
 
   // إضافة أو تحديث تحليل مزرعة وحساسية (Culture & Sensitivity)
-  const hasCulture = db.prepare("SELECT id, result_type FROM test_catalog WHERE id = 'test-urine-culture'").get();
+  const hasCulture = await db.get("SELECT id, result_type FROM test_catalog WHERE id = 'test-urine-culture'");
   if (!hasCulture) {
-    db.prepare(`
+    await db.run(`
       INSERT INTO test_catalog (id, code, name_ar, name_en, category, price, tube, result_type, normal_choice, choice_options, active)
       VALUES ('test-urine-culture', 'UCULT', 'مزرعة بول وحساسية', 'Urine Culture & Sensitivity', 'ميكروبيولوجي', 280, 'كوب معقم (Sterile Cup)', 'culture', '', '[]', 1)
-    `).run();
-    db.prepare(`
+    `);
+    await db.run(`
       INSERT INTO test_parameters (test_id, param_key, name, unit, sort_order)
       VALUES ('test-urine-culture', 'culture_report', 'Culture & Sensitivity', '', 1)
-    `).run();
+    `);
   } else if (hasCulture.result_type !== 'culture') {
-    db.prepare("UPDATE test_catalog SET result_type = 'culture' WHERE id = 'test-urine-culture'").run();
-    db.prepare("DELETE FROM test_parameters WHERE test_id = 'test-urine-culture'").run();
-    db.prepare(`
+    await db.run("UPDATE test_catalog SET result_type = 'culture' WHERE id = 'test-urine-culture'");
+    await db.run("DELETE FROM test_parameters WHERE test_id = 'test-urine-culture'");
+    await db.run(`
       INSERT INTO test_parameters (test_id, param_key, name, unit, sort_order)
       VALUES ('test-urine-culture', 'culture_report', 'Culture & Sensitivity', '', 1)
-    `).run();
+    `);
   }
 
   // ترقية أعمدة جدول المستلزمات والصلاحيات الجديدة
-  try { db.exec("ALTER TABLE reagents ADD COLUMN linked_test_id TEXT DEFAULT NULL"); } catch (_) {}
-  try { db.exec("ALTER TABLE reagents ADD COLUMN consume_per_test REAL NOT NULL DEFAULT 1"); } catch (_) {}
+  try { await db.exec("ALTER TABLE reagents ADD COLUMN linked_test_id TEXT DEFAULT NULL"); } catch (_) {}
+  try { await db.exec("ALTER TABLE reagents ADD COLUMN consume_per_test REAL NOT NULL DEFAULT 1"); } catch (_) {}
 
-  const addPermToRole = (roleId, newPerms) => {
-    const r = db.prepare('SELECT permissions FROM roles WHERE id = ?').get(roleId);
+  const addPermToRole = async (roleId, newPerms) => {
+    const r = await db.get('SELECT permissions FROM roles WHERE id = ?', roleId);
     if (!r) return;
     const arr = JSON.parse(r.permissions || '[]');
     let changed = false;
     for (const p of newPerms) {
       if (!arr.includes(p)) { arr.push(p); changed = true; }
     }
-    if (changed) db.prepare('UPDATE roles SET permissions = ? WHERE id = ?').run(JSON.stringify(arr), roleId);
+    if (changed) await db.run('UPDATE roles SET permissions = ? WHERE id = ?', JSON.stringify(arr), roleId);
   };
-  addPermToRole('director', ['view_reagents', 'manage_reagents', 'manage_home_collection', 'view_qc', 'manage_qc', 'manage_day_close']);
-  addPermToRole('technician', ['view_reagents', 'manage_reagents', 'view_qc', 'manage_qc']);
-  addPermToRole('reception', ['manage_home_collection']);
-  addPermToRole('accountant', ['manage_day_close']);
+  await addPermToRole('director', ['view_reagents', 'manage_reagents', 'manage_home_collection', 'view_qc', 'manage_qc', 'manage_day_close']);
+  await addPermToRole('technician', ['view_reagents', 'manage_reagents', 'view_qc', 'manage_qc']);
+  await addPermToRole('reception', ['manage_home_collection']);
+  await addPermToRole('accountant', ['manage_day_close']);
 }
 
-initSchema();
+const ready = initSchema();
 
-function getSetting(key, defaultValue = null) {
-  const row = db.prepare('SELECT value FROM lab_settings WHERE key = ?').get(key);
+async function getSetting(key, defaultValue = null) {
+  const row = await db.get('SELECT value FROM lab_settings WHERE key = ?', key);
   if (!row) return defaultValue;
   try {
     return JSON.parse(row.value);
@@ -402,16 +453,16 @@ function getSetting(key, defaultValue = null) {
   }
 }
 
-function setSetting(key, value) {
+async function setSetting(key, value) {
   const serialized = typeof value === 'string' ? value : JSON.stringify(value);
-  db.prepare('INSERT OR REPLACE INTO lab_settings (key, value) VALUES (?, ?)').run(key, serialized);
+  await db.run('INSERT OR REPLACE INTO lab_settings (key, value) VALUES (?, ?)', key, serialized);
 }
 
-function logAudit({ userId = null, userName = 'النظام', actionType, entityType, entityId = '', oldValue = null, newValue = null, reason = null, ip = '' }) {
-  db.prepare(`
+async function logAudit({ userId = null, userName = 'النظام', actionType, entityType, entityId = '', oldValue = null, newValue = null, reason = null, ip = '' }) {
+  await db.run(`
     INSERT INTO audit_log (user_id, user_name, action_type, entity_type, entity_id, old_value, new_value, reason, ip, created_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(
+  `,
     userId,
     userName,
     actionType,
@@ -427,6 +478,8 @@ function logAudit({ userId = null, userName = 'النظام', actionType, entity
 
 module.exports = {
   db,
+  ready,
+  IS_TURSO,
   DB_PATH,
   DATA_DIR,
   BACKUP_DIR,

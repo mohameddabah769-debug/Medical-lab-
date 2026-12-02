@@ -21,15 +21,15 @@ function parseDelimitedText(text, delimiter = ',') {
 // ==========================================
 // إعدادات ربط ملفات الأجهزة (Analyzer Mappings)
 // ==========================================
-router.get('/mappings', authenticateToken, requirePermission('view_qc', 'عرض إعدادات ربط الأجهزة'), (req, res) => {
-  const rows = db.prepare('SELECT * FROM analyzer_mappings ORDER BY updated_at DESC').all().map(m => ({
+router.get('/mappings', authenticateToken, requirePermission('view_qc', 'عرض إعدادات ربط الأجهزة'), async (req, res) => {
+  const rows = (await db.all('SELECT * FROM analyzer_mappings ORDER BY updated_at DESC')).map(m => ({
     ...m,
     mapping: JSON.parse(m.mapping_json || '{}')
   }));
   res.json({ mappings: rows });
 });
 
-router.post('/mappings', authenticateToken, requirePermission('manage_qc', 'حفظ إعدادات ربط جهاز التحليل'), (req, res) => {
+router.post('/mappings', authenticateToken, requirePermission('manage_qc', 'حفظ إعدادات ربط جهاز التحليل'), async (req, res) => {
   const { deviceName, barcodeCol, testCodeCol, valueCol, delimiter = ',' } = req.body || {};
   if (!deviceName || !barcodeCol || !testCodeCol || !valueCol) {
     return res.status(400).json({ error: 'يرجى تحديد اسم الجهاز وأسماء الأعمدة الثلاثة (الباركود، كود التحليل، النتيجة).' });
@@ -37,11 +37,11 @@ router.post('/mappings', authenticateToken, requirePermission('manage_qc', 'حف
   const id = `MAP-${String(deviceName).trim().toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
   const now = new Date().toISOString();
   const mappingObj = { barcodeCol: barcodeCol.trim(), testCodeCol: testCodeCol.trim(), valueCol: valueCol.trim(), delimiter };
-  db.prepare(`
+  await db.run(`
     INSERT INTO analyzer_mappings (id, device_name, mapping_json, updated_at)
     VALUES (?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET device_name = excluded.device_name, mapping_json = excluded.mapping_json, updated_at = excluded.updated_at
-  `).run(id, String(deviceName).trim(), JSON.stringify(mappingObj), now);
+  `, id, String(deviceName).trim(), JSON.stringify(mappingObj), now);
 
   res.json({ success: true, id, mapping: mappingObj });
 });
@@ -49,7 +49,7 @@ router.post('/mappings', authenticateToken, requirePermission('manage_qc', 'حف
 // ==========================================
 // معاينة وتأكيد استيراد CSV/TSV من الأجهزة (مسودات فقط)
 // ==========================================
-router.post('/import-preview', authenticateToken, requirePermission('manage_qc', 'معاينة استيراد نتائج الأجهزة'), (req, res) => {
+router.post('/import-preview', authenticateToken, requirePermission('manage_qc', 'معاينة استيراد نتائج الأجهزة'), async (req, res) => {
   const { csvText, barcodeCol = 'barcode', testCodeCol = 'test_code', valueCol = 'value', delimiter = ',' } = req.body || {};
   const { headers, rows } = parseDelimitedText(csvText, delimiter);
   if (headers.length === 0 || rows.length === 0) {
@@ -59,10 +59,10 @@ router.post('/import-preview', authenticateToken, requirePermission('manage_qc',
     return res.status(400).json({ error: `الأعمدة المحددة غير موجودة في الملف. الأعمدة المتاحة: ${headers.join(' | ')}` });
   }
 
-  const orders = db.prepare("SELECT id, barcode, status, tests_requested FROM orders WHERE status != 'cancelled'").all();
-  const samples = db.prepare('SELECT order_id, barcode FROM samples').all();
-  const tests = db.prepare('SELECT id, code, name_ar FROM test_catalog').all();
-  const params = db.prepare('SELECT test_id, param_key, name FROM test_parameters').all();
+  const orders = await db.all("SELECT id, barcode, status, tests_requested FROM orders WHERE status != 'cancelled'");
+  const samples = await db.all('SELECT order_id, barcode FROM samples');
+  const tests = await db.all('SELECT id, code, name_ar FROM test_catalog');
+  const params = await db.all('SELECT test_id, param_key, name FROM test_parameters');
 
   const matched = [];
   const unmatched = [];
@@ -128,41 +128,38 @@ router.post('/import-preview', authenticateToken, requirePermission('manage_qc',
   res.json({ matched, unmatched });
 });
 
-router.post('/import-confirm', authenticateToken, requirePermission('manage_qc', 'تأكيد استيراد نتائج الأجهزة كمسودة'), (req, res) => {
+router.post('/import-confirm', authenticateToken, requirePermission('manage_qc', 'تأكيد استيراد نتائج الأجهزة كمسودة'), async (req, res) => {
   const { items = [], deviceName = 'Analyzer CSV' } = req.body || {};
   if (!Array.isArray(items) || items.length === 0) {
     return res.status(400).json({ error: 'لا توجد صفوف مطابقة للاستيراد.' });
   }
 
   const now = new Date().toISOString();
-  const upsert = db.prepare(`
-    INSERT INTO order_results (order_id, test_id, param_key, value, entered_by, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?)
-    ON CONFLICT(order_id, test_id, param_key) DO UPDATE SET
-      value = excluded.value, entered_by = excluded.entered_by, updated_at = excluded.updated_at
-  `);
-
   let savedCount = 0;
-  db.exec('BEGIN');
   try {
-    const touchedOrders = new Set();
-    for (const it of items) {
-      const ord = db.prepare('SELECT id, status FROM orders WHERE id = ?').get(it.orderId);
-      if (!ord || ord.status === 'validated' || ord.status === 'cancelled') continue;
-      upsert.run(ord.id, it.testId, it.paramKey, String(it.value), `${req.user.name} (${deviceName})`, now);
-      touchedOrders.add(ord.id);
-      savedCount++;
-    }
-    for (const oid of touchedOrders) {
-      db.prepare("UPDATE orders SET status = CASE WHEN status = 'pending' THEN 'completed' ELSE status END, updated_at = ? WHERE id = ?").run(now, oid);
-    }
-    db.exec('COMMIT');
+    await db.transaction(async (tx) => {
+      const touchedOrders = new Set();
+      for (const it of items) {
+        const ord = await tx.get('SELECT id, status FROM orders WHERE id = ?', it.orderId);
+        if (!ord || ord.status === 'validated' || ord.status === 'cancelled') continue;
+        await tx.run(`
+          INSERT INTO order_results (order_id, test_id, param_key, value, entered_by, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?)
+          ON CONFLICT(order_id, test_id, param_key) DO UPDATE SET
+            value = excluded.value, entered_by = excluded.entered_by, updated_at = excluded.updated_at
+        `, ord.id, it.testId, it.paramKey, String(it.value), `${req.user.name} (${deviceName})`, now);
+        touchedOrders.add(ord.id);
+        savedCount++;
+      }
+      for (const oid of touchedOrders) {
+        await tx.run("UPDATE orders SET status = CASE WHEN status = 'pending' THEN 'completed' ELSE status END, updated_at = ? WHERE id = ?", now, oid);
+      }
+    });
   } catch (err) {
-    db.exec('ROLLBACK');
     return res.status(500).json({ error: 'تعذر حفظ النتائج المستوردة: ' + err.message });
   }
 
-  logAudit({
+  await logAudit({
     userId: req.user.id,
     userName: req.user.name,
     actionType: 'ANALYZER_CSV_IMPORTED',
@@ -178,21 +175,21 @@ router.post('/import-confirm', authenticateToken, requirePermission('manage_qc',
 // ==========================================
 // سجل مراقبة الجودة (Levey-Jennings QC)
 // ==========================================
-router.get('/logs', authenticateToken, requirePermission('view_qc', 'عرض قراءات مراقبة الجودة'), (req, res) => {
+router.get('/logs', authenticateToken, requirePermission('view_qc', 'عرض قراءات مراقبة الجودة'), async (req, res) => {
   const { testId, paramKey } = req.query;
   let sql = 'SELECT * FROM qc_logs WHERE 1=1';
   const args = [];
   if (testId) { sql += ' AND test_id = ?'; args.push(testId); }
   if (paramKey) { sql += ' AND param_key = ?'; args.push(paramKey); }
   sql += ' ORDER BY control_date ASC, created_at ASC';
-  const logs = db.prepare(sql).all(...args).map(l => {
+  const logs = (await db.all(sql, ...args)).map(l => {
     const z = l.sd > 0 ? Number(((l.value - l.mean) / l.sd).toFixed(2)) : 0;
     return { ...l, zScore: z, outOf2SD: Math.abs(z) > 2, outOf3SD: Math.abs(z) > 3 };
   });
   res.json({ logs });
 });
 
-router.post('/logs', authenticateToken, requirePermission('manage_qc', 'تسجيل قراءة مراقبة الجودة'), (req, res) => {
+router.post('/logs', authenticateToken, requirePermission('manage_qc', 'تسجيل قراءة مراقبة الجودة'), async (req, res) => {
   const { testId, paramKey, controlName = 'Normal Control', controlDate, value, mean, sd } = req.body || {};
   const val = Number(value);
   const m = Number(mean);
@@ -203,13 +200,13 @@ router.post('/logs', authenticateToken, requirePermission('manage_qc', 'تسجي
 
   const id = `QC-${Date.now()}-${Math.floor(Math.random() * 100)}`;
   const now = new Date().toISOString();
-  db.prepare(`
+  await db.run(`
     INSERT INTO qc_logs (id, test_id, param_key, control_name, control_date, value, mean, sd, created_by, created_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(id, testId, paramKey, String(controlName).trim(), String(controlDate).slice(0, 10), val, m, s, req.user.name, now);
+  `, id, testId, paramKey, String(controlName).trim(), String(controlDate).slice(0, 10), val, m, s, req.user.name, now);
 
   const z = Number(((val - m) / s).toFixed(2));
-  logAudit({
+  await logAudit({
     userId: req.user.id,
     userName: req.user.name,
     actionType: 'QC_LOG_ADDED',

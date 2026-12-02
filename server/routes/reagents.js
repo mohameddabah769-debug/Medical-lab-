@@ -5,13 +5,13 @@ const { authenticateToken, requirePermission } = require('../middleware/auth');
 const router = express.Router();
 
 // GET /api/reagents
-router.get('/', authenticateToken, requirePermission('view_reagents', 'عرض مخزون المستلزمات'), (req, res) => {
-  const rows = db.prepare('SELECT * FROM reagents ORDER BY name ASC').all();
+router.get('/', authenticateToken, requirePermission('view_reagents', 'عرض مخزون المستلزمات'), async (req, res) => {
+  const rows = await db.all('SELECT * FROM reagents ORDER BY name ASC');
   res.json({ reagents: rows });
 });
 
 // POST /api/reagents
-router.post('/', authenticateToken, requirePermission('manage_reagents', 'إضافة مستلزم مخبري'), (req, res) => {
+router.post('/', authenticateToken, requirePermission('manage_reagents', 'إضافة مستلزم مخبري'), async (req, res) => {
   const { name, unit = 'test', quantity = 0, reorderLevel = 10, expiryDate = null, supplier = '', linkedTestId = null, consumePerTest = 1 } = req.body || {};
   if (!name || String(name).trim().length < 2) {
     return res.status(400).json({ error: 'يرجى إدخال اسم الكاشف / المستلزم.' });
@@ -25,12 +25,12 @@ router.post('/', authenticateToken, requirePermission('manage_reagents', 'إضا
 
   const id = `REG-${Date.now()}`;
   const now = new Date().toISOString();
-  db.prepare(`
+  await db.run(`
     INSERT INTO reagents (id, name, unit, quantity, reorder_level, expiry_date, supplier, linked_test_id, consume_per_test, updated_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(id, String(name).trim(), String(unit).trim() || 'test', qty, reorder, expiryDate || null, String(supplier).trim(), linkedTestId || null, consume, now);
+  `, id, String(name).trim(), String(unit).trim() || 'test', qty, reorder, expiryDate || null, String(supplier).trim(), linkedTestId || null, consume, now);
 
-  logAudit({
+  await logAudit({
     userId: req.user.id,
     userName: req.user.name,
     actionType: 'REAGENT_CREATED',
@@ -40,12 +40,12 @@ router.post('/', authenticateToken, requirePermission('manage_reagents', 'إضا
     ip: req.clientIp
   });
 
-  res.status(201).json({ success: true, reagent: db.prepare('SELECT * FROM reagents WHERE id = ?').get(id) });
+  res.status(201).json({ success: true, reagent: await db.get('SELECT * FROM reagents WHERE id = ?', id) });
 });
 
 // PUT /api/reagents/:id
-router.put('/:id', authenticateToken, requirePermission('manage_reagents', 'تعديل مستلزم مخبري'), (req, res) => {
-  const old = db.prepare('SELECT * FROM reagents WHERE id = ?').get(req.params.id);
+router.put('/:id', authenticateToken, requirePermission('manage_reagents', 'تعديل مستلزم مخبري'), async (req, res) => {
+  const old = await db.get('SELECT * FROM reagents WHERE id = ?', req.params.id);
   if (!old) return res.status(404).json({ error: 'المستلزم غير موجود.' });
 
   const { name, unit, quantity, reorderLevel, expiryDate, supplier, linkedTestId, consumePerTest } = req.body || {};
@@ -58,10 +58,10 @@ router.put('/:id', authenticateToken, requirePermission('manage_reagents', 'تع
   }
 
   const now = new Date().toISOString();
-  db.prepare(`
+  await db.run(`
     UPDATE reagents SET name = ?, unit = ?, quantity = ?, reorder_level = ?, expiry_date = ?, supplier = ?, linked_test_id = ?, consume_per_test = ?, updated_at = ?
     WHERE id = ?
-  `).run(
+  `,
     name ? String(name).trim() : old.name,
     unit ? String(unit).trim() : old.unit,
     qty, reorder,
@@ -71,7 +71,7 @@ router.put('/:id', authenticateToken, requirePermission('manage_reagents', 'تع
     consume, now, old.id
   );
 
-  logAudit({
+  await logAudit({
     userId: req.user.id,
     userName: req.user.name,
     actionType: 'REAGENT_UPDATED',
@@ -82,15 +82,15 @@ router.put('/:id', authenticateToken, requirePermission('manage_reagents', 'تع
     ip: req.clientIp
   });
 
-  res.json({ success: true, reagent: db.prepare('SELECT * FROM reagents WHERE id = ?').get(old.id) });
+  res.json({ success: true, reagent: await db.get('SELECT * FROM reagents WHERE id = ?', old.id) });
 });
 
 // DELETE /api/reagents/:id
-router.delete('/:id', authenticateToken, requirePermission('manage_reagents', 'حذف مستلزم مخبري'), (req, res) => {
-  const old = db.prepare('SELECT * FROM reagents WHERE id = ?').get(req.params.id);
+router.delete('/:id', authenticateToken, requirePermission('manage_reagents', 'حذف مستلزم مخبري'), async (req, res) => {
+  const old = await db.get('SELECT * FROM reagents WHERE id = ?', req.params.id);
   if (!old) return res.status(404).json({ error: 'المستلزم غير موجود.' });
-  db.prepare('DELETE FROM reagents WHERE id = ?').run(old.id);
-  logAudit({
+  await db.run('DELETE FROM reagents WHERE id = ?', old.id);
+  await logAudit({
     userId: req.user.id,
     userName: req.user.name,
     actionType: 'REAGENT_DELETED',

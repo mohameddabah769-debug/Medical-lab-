@@ -5,7 +5,7 @@ const { authenticateToken, requirePermission } = require('../middleware/auth');
 const router = express.Router();
 
 // POST /api/catalog/tests
-router.post('/tests', authenticateToken, requirePermission('manage_catalog', 'إضافة تحليل جديد'), (req, res) => {
+router.post('/tests', authenticateToken, requirePermission('manage_catalog', 'إضافة تحليل جديد'), async (req, res) => {
   const { code, nameAr, nameEn, category, tube, price, resultType = 'numeric', choiceOptions = null, normalChoice = 'سلبي', parameters = [] } = req.body || {};
   const cleanCode = String(code || '').trim().toUpperCase();
   const cleanNameAr = String(nameAr || '').trim();
@@ -16,7 +16,7 @@ router.post('/tests', authenticateToken, requirePermission('manage_catalog', 'إ
   if (Number(price) < 0 || isNaN(Number(price))) {
     return res.status(400).json({ error: 'السعر يجب أن يكون رقماً غير سالب.' });
   }
-  const dup = db.prepare('SELECT id FROM test_catalog WHERE UPPER(code) = ?').get(cleanCode);
+  const dup = await db.get('SELECT id FROM test_catalog WHERE UPPER(code) = ?', cleanCode);
   if (dup) {
     return res.status(409).json({ error: `كود التحليل "${cleanCode}" مستخدم بالفعل في الدليل.` });
   }
@@ -32,37 +32,36 @@ router.post('/tests', authenticateToken, requirePermission('manage_catalog', 'إ
   const id = `test-${cleanCode.toLowerCase().replace(/[^a-z0-9]/g, '')}-${Date.now().toString().slice(-4)}`;
   const now = new Date().toISOString();
 
-  db.exec('BEGIN');
   try {
-    db.prepare(`
-      INSERT INTO test_catalog (id, code, name_ar, name_en, category, tube, price, result_type, choice_options, normal_choice, is_active, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
-    `).run(
-      id, cleanCode, cleanNameAr, String(nameEn || cleanNameAr).trim(), category || 'عام',
-      tube || 'Serum', Number(price) || 0, resultType,
-      choiceOptions ? JSON.stringify(choiceOptions) : null, normalChoice || null, now
-    );
-
-    const insP = db.prepare(`
-      INSERT INTO test_parameters (test_id, param_key, name, unit, min_val, max_val, female_min, female_max, plausible_min, plausible_max, critical_low, critical_high, precision_digits, sort_order)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
-    parameters.forEach((p, idx) => {
-      insP.run(
-        id, p.key || `p_${idx + 1}`, p.name || cleanNameAr, p.unit || '',
-        p.min ?? null, p.max ?? null, p.femaleMin ?? null, p.femaleMax ?? null,
-        p.plausibleMin ?? null, p.plausibleMax ?? null,
-        p.criticalLow ?? null, p.criticalHigh ?? null,
-        p.precision ?? 1, idx
+    await db.transaction(async (tx) => {
+      await tx.run(`
+        INSERT INTO test_catalog (id, code, name_ar, name_en, category, tube, price, result_type, choice_options, normal_choice, is_active, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+      `,
+        id, cleanCode, cleanNameAr, String(nameEn || cleanNameAr).trim(), category || 'عام',
+        tube || 'Serum', Number(price) || 0, resultType,
+        choiceOptions ? JSON.stringify(choiceOptions) : null, normalChoice || null, now
       );
+
+      for (let idx = 0; idx < parameters.length; idx++) {
+        const p = parameters[idx];
+        await tx.run(`
+          INSERT INTO test_parameters (test_id, param_key, name, unit, min_val, max_val, female_min, female_max, plausible_min, plausible_max, critical_low, critical_high, precision_digits, sort_order)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `,
+          id, p.key || `p_${idx + 1}`, p.name || cleanNameAr, p.unit || '',
+          p.min ?? null, p.max ?? null, p.femaleMin ?? null, p.femaleMax ?? null,
+          p.plausibleMin ?? null, p.plausibleMax ?? null,
+          p.criticalLow ?? null, p.criticalHigh ?? null,
+          p.precision ?? 1, idx
+        );
+      }
     });
-    db.exec('COMMIT');
   } catch (err) {
-    db.exec('ROLLBACK');
     return res.status(500).json({ error: 'تعذر إضافة التحليل: ' + err.message });
   }
 
-  logAudit({
+  await logAudit({
     userId: req.user.id,
     userName: req.user.name,
     actionType: 'TEST_CREATED',
@@ -76,15 +75,15 @@ router.post('/tests', authenticateToken, requirePermission('manage_catalog', 'إ
 });
 
 // PUT /api/catalog/tests/:id
-router.put('/tests/:id', authenticateToken, requirePermission('manage_catalog', 'تعديل تحليل وأسعار'), (req, res) => {
-  const existing = db.prepare('SELECT * FROM test_catalog WHERE id = ?').get(req.params.id);
+router.put('/tests/:id', authenticateToken, requirePermission('manage_catalog', 'تعديل تحليل وأسعار'), async (req, res) => {
+  const existing = await db.get('SELECT * FROM test_catalog WHERE id = ?', req.params.id);
   if (!existing) return res.status(404).json({ error: 'التحليل غير موجود.' });
 
   const { code, nameAr, nameEn, category, tube, price, resultType, choiceOptions, normalChoice, isActive, parameters } = req.body || {};
   const nextCode = code ? String(code).trim().toUpperCase() : existing.code;
 
   if (nextCode !== existing.code) {
-    const dup = db.prepare('SELECT id FROM test_catalog WHERE UPPER(code) = ? AND id != ?').get(nextCode, existing.id);
+    const dup = await db.get('SELECT id FROM test_catalog WHERE UPPER(code) = ? AND id != ?', nextCode, existing.id);
     if (dup) return res.status(409).json({ error: `كود التحليل "${nextCode}" مستخدم لتحليل آخر.` });
   }
 
@@ -104,51 +103,50 @@ router.put('/tests/:id', authenticateToken, requirePermission('manage_catalog', 
     }
   }
 
-  db.exec('BEGIN');
   try {
-    db.prepare(`
-      UPDATE test_catalog SET
-        code = ?, name_ar = ?, name_en = ?, category = ?, tube = ?, price = ?,
-        result_type = ?, choice_options = ?, normal_choice = ?, is_active = ?
-      WHERE id = ?
-    `).run(
-      nextCode,
-      nameAr !== undefined ? String(nameAr).trim() : existing.name_ar,
-      nameEn !== undefined ? String(nameEn).trim() : existing.name_en,
-      category !== undefined ? category : existing.category,
-      tube !== undefined ? tube : existing.tube,
-      nextPrice,
-      rType,
-      choiceOptions !== undefined ? JSON.stringify(choiceOptions) : existing.choice_options,
-      normalChoice !== undefined ? normalChoice : existing.normal_choice,
-      isActive !== undefined ? (isActive ? 1 : 0) : existing.is_active,
-      existing.id
-    );
+    await db.transaction(async (tx) => {
+      await tx.run(`
+        UPDATE test_catalog SET
+          code = ?, name_ar = ?, name_en = ?, category = ?, tube = ?, price = ?,
+          result_type = ?, choice_options = ?, normal_choice = ?, is_active = ?
+        WHERE id = ?
+      `,
+        nextCode,
+        nameAr !== undefined ? String(nameAr).trim() : existing.name_ar,
+        nameEn !== undefined ? String(nameEn).trim() : existing.name_en,
+        category !== undefined ? category : existing.category,
+        tube !== undefined ? tube : existing.tube,
+        nextPrice,
+        rType,
+        choiceOptions !== undefined ? JSON.stringify(choiceOptions) : existing.choice_options,
+        normalChoice !== undefined ? normalChoice : existing.normal_choice,
+        isActive !== undefined ? (isActive ? 1 : 0) : existing.is_active,
+        existing.id
+      );
 
-    if (Array.isArray(parameters)) {
-      db.prepare('DELETE FROM test_parameters WHERE test_id = ?').run(existing.id);
-      const insP = db.prepare(`
-        INSERT INTO test_parameters (test_id, param_key, name, unit, min_val, max_val, female_min, female_max, plausible_min, plausible_max, critical_low, critical_high, precision_digits, sort_order)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `);
-      parameters.forEach((p, idx) => {
-        insP.run(
-          existing.id, p.key || `p_${idx + 1}`, p.name, p.unit || '',
-          p.min === '' ? null : (p.min ?? null), p.max === '' ? null : (p.max ?? null),
-          p.femaleMin === '' ? null : (p.femaleMin ?? null), p.femaleMax === '' ? null : (p.femaleMax ?? null),
-          p.plausibleMin === '' ? null : (p.plausibleMin ?? null), p.plausibleMax === '' ? null : (p.plausibleMax ?? null),
-          p.criticalLow === '' ? null : (p.criticalLow ?? null), p.criticalHigh === '' ? null : (p.criticalHigh ?? null),
-          p.precision ?? 1, idx
-        );
-      });
-    }
-    db.exec('COMMIT');
+      if (Array.isArray(parameters)) {
+        await tx.run('DELETE FROM test_parameters WHERE test_id = ?', existing.id);
+        for (let idx = 0; idx < parameters.length; idx++) {
+          const p = parameters[idx];
+          await tx.run(`
+            INSERT INTO test_parameters (test_id, param_key, name, unit, min_val, max_val, female_min, female_max, plausible_min, plausible_max, critical_low, critical_high, precision_digits, sort_order)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `,
+            existing.id, p.key || `p_${idx + 1}`, p.name, p.unit || '',
+            p.min === '' ? null : (p.min ?? null), p.max === '' ? null : (p.max ?? null),
+            p.femaleMin === '' ? null : (p.femaleMin ?? null), p.femaleMax === '' ? null : (p.femaleMax ?? null),
+            p.plausibleMin === '' ? null : (p.plausibleMin ?? null), p.plausibleMax === '' ? null : (p.plausibleMax ?? null),
+            p.criticalLow === '' ? null : (p.criticalLow ?? null), p.criticalHigh === '' ? null : (p.criticalHigh ?? null),
+            p.precision ?? 1, idx
+          );
+        }
+      }
+    });
   } catch (err) {
-    db.exec('ROLLBACK');
     return res.status(500).json({ error: 'تعذر تحديث التحليل: ' + err.message });
   }
 
-  logAudit({
+  await logAudit({
     userId: req.user.id,
     userName: req.user.name,
     actionType: 'TEST_UPDATED',
@@ -163,14 +161,15 @@ router.put('/tests/:id', authenticateToken, requirePermission('manage_catalog', 
 });
 
 // DELETE /api/catalog/tests/:id
-router.delete('/tests/:id', authenticateToken, requirePermission('manage_catalog', 'حذف أو أرشفة تحليل'), (req, res) => {
-  const existing = db.prepare('SELECT * FROM test_catalog WHERE id = ?').get(req.params.id);
+router.delete('/tests/:id', authenticateToken, requirePermission('manage_catalog', 'حذف أو أرشفة تحليل'), async (req, res) => {
+  const existing = await db.get('SELECT * FROM test_catalog WHERE id = ?', req.params.id);
   if (!existing) return res.status(404).json({ error: 'التحليل غير موجود.' });
 
-  const inPackages = db.prepare('SELECT name_ar, test_ids FROM packages').all().some(p => {
+  const pkgRows = await db.all('SELECT name_ar, test_ids FROM packages');
+  const inPackages = pkgRows.some(p => {
     try { return JSON.parse(p.test_ids).includes(existing.id); } catch { return false; }
   });
-  const inOrders = db.prepare('SELECT 1 FROM orders WHERE tests_requested LIKE ? LIMIT 1').get(`%${existing.id}%`);
+  const inOrders = await db.get('SELECT 1 FROM orders WHERE tests_requested LIKE ? LIMIT 1', `%${existing.id}%`);
 
   if (inPackages || inOrders) {
     return res.status(409).json({
@@ -179,8 +178,8 @@ router.delete('/tests/:id', authenticateToken, requirePermission('manage_catalog
     });
   }
 
-  db.prepare('DELETE FROM test_catalog WHERE id = ?').run(existing.id);
-  logAudit({
+  await db.run('DELETE FROM test_catalog WHERE id = ?', existing.id);
+  await logAudit({
     userId: req.user.id,
     userName: req.user.name,
     actionType: 'TEST_DELETED',
@@ -194,16 +193,15 @@ router.delete('/tests/:id', authenticateToken, requirePermission('manage_catalog
 });
 
 // POST /api/catalog/packages
-router.post('/packages', authenticateToken, requirePermission('manage_catalog', 'إضافة باقة فحوصات'), (req, res) => {
+router.post('/packages', authenticateToken, requirePermission('manage_catalog', 'إضافة باقة فحوصات'), async (req, res) => {
   const { nameAr, nameEn = '', description = '', price, testIds = [] } = req.body || {};
   if (!nameAr || !Array.isArray(testIds) || testIds.length === 0) {
     return res.status(400).json({ error: 'يرجى إدخال اسم الباقة واختيار تحليل واحد على الأقل.' });
   }
   const id = `pkg-${Date.now()}`;
-  db.prepare('INSERT INTO packages (id, name_ar, name_en, description, price, active, test_ids) VALUES (?, ?, ?, ?, ?, 1, ?)').run(
-    id, String(nameAr).trim(), String(nameEn).trim(), String(description).trim(), Number(price) || 0, JSON.stringify(testIds)
-  );
-  logAudit({
+  await db.run('INSERT INTO packages (id, name_ar, name_en, description, price, active, test_ids) VALUES (?, ?, ?, ?, ?, 1, ?)',
+    id, String(nameAr).trim(), String(nameEn).trim(), String(description).trim(), Number(price) || 0, JSON.stringify(testIds));
+  await logAudit({
     userId: req.user.id,
     userName: req.user.name,
     actionType: 'PACKAGE_CREATED',
