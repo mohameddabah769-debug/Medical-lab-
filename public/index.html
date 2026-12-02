@@ -1,0 +1,357 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>نظام إدارة معامل التحاليل الطبية | LabCore Pro</title>
+  <link rel="stylesheet" href="css/main.css">
+  <link rel="stylesheet" href="css/print.css" media="print">
+  <!-- Lucide Icons (bundled locally - zero external CDN) -->
+  <script src="vendor/lucide.min.js"></script>
+</head>
+<body>
+
+  <!-- شاشة وبوابة تسجيل الدخول الرسمية (Login Portal) -->
+  <div id="login-portal" class="login-screen-wrapper" style="display:none;">
+    <div class="login-card">
+      <div class="login-brand-icon" style="overflow:hidden; padding:0; background:#fff;">
+        <img src="assets/serum-logo.jpg" alt="شعار معمل سيرم" style="width:100%; height:100%; object-fit:cover; border-radius:inherit;" onerror="this.style.display='none'; this.nextElementSibling.style.display='block';" />
+        <i data-lucide="microscope" style="display:none;"></i>
+      </div>
+      <h2 class="login-title" id="login-lab-title">LabCore Pro LIS</h2>
+      <p class="login-subtitle">بوابة الدخول الموحدة للكوادر الطبية والإدارية</p>
+
+      <form id="login-form">
+        <div class="login-input-group">
+          <span class="login-input-icon"><i data-lucide="user"></i></span>
+          <input type="text" id="login-username" class="form-control login-input-field" placeholder="اسم المستخدم أو البريد" required autocomplete="username" />
+        </div>
+
+        <div class="login-input-group">
+          <span class="login-input-icon"><i data-lucide="lock"></i></span>
+          <input type="password" id="login-password" class="form-control login-input-field" placeholder="كلمة المرور" required autocomplete="current-password" />
+          <button type="button" id="btn-toggle-login-pwd" class="login-password-toggle" title="إظهار / إخفاء كلمة المرور">
+            <i data-lucide="eye" id="icon-pwd-eye"></i>
+          </button>
+        </div>
+
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:18px; font-size:0.82rem; color:var(--text-muted);">
+          <label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
+            <input type="checkbox" id="login-remember" checked />
+            <span>حفظ جلسة الدخول</span>
+          </label>
+          <span style="color:var(--primary); font-weight:600;">دخول مصرح للكوادر فقط</span>
+        </div>
+
+        <button type="submit" id="btn-submit-login" class="btn btn-primary btn-lg" style="width:100%; box-shadow:0 4px 14px var(--primary-glow);">
+          <i data-lucide="log-in"></i>
+          <span>تسجيل الدخول للمختبر</span>
+        </button>
+      </form>
+
+      <!-- حقوق الطبع والنشر والجهة المطورة -->
+      <div class="login-copyright-box">
+        <div class="login-copyright-title">
+          <span>سند لتطوير البرمجيات</span>
+          <span style="color:var(--text-muted); font-size:0.75rem;">|</span>
+          <span style="color:var(--primary); font-family:var(--font-mono);">Sanad Digital 💻</span>
+        </div>
+        <div class="login-copyright-dev">
+          تم تطوير وبرمجة النظام: <strong>م/ محمد الدباح</strong>
+        </div>
+        <div class="login-copyright-sub">
+          حلول إدارة معامل التحاليل الطبية الذكية • جميع الحقوق محفوظة © 2026
+        </div>
+        <div style="margin-top:6px;">
+          <a href="https://wa.me/201501084747" target="_blank" rel="noopener noreferrer" class="developer-contact-pill" title="محادثة مباشرة عبر واتساب">
+            <i data-lucide="phone-call" style="width:13px; height:13px;"></i>
+            <span>اتصال / واتساب: 01501084747 📲</span>
+          </a>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="app-layout" id="main-app-layout">
+    <!-- الشريط الجانبي (Sidebar) -->
+    <aside class="sidebar">
+      <div class="sidebar-header">
+        <div class="lab-brand-icon" style="overflow:hidden; padding:0; background:#fff;">
+          <img src="assets/serum-logo.jpg" alt="شعار معمل سيرم" style="width:100%; height:100%; object-fit:cover; border-radius:inherit;" onerror="this.style.display='none'; this.nextElementSibling.style.display='block';" />
+          <i data-lucide="microscope" style="display:none;"></i>
+        </div>
+        <div class="lab-brand-info" style="overflow:hidden; min-width:0;">
+          <h1 style="margin:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">معمل سيرم للتحاليل</h1>
+          <p style="margin:2px 0 0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">Serum Medical Laboratory</p>
+        </div>
+      </div>
+
+      <!-- شريط المستخدم النشط المدمج -->
+      <div id="sidebar-user-pill-container" style="padding:6px 14px; background:var(--bg-tertiary); border-bottom:1px solid var(--border-color); display:flex; align-items:center; justify-content:space-between; font-size:0.75rem;">
+        <div style="display:flex; align-items:center; gap:6px; overflow:hidden;">
+          <span style="width:7px; height:7px; min-width:7px; background:#10b981; border-radius:50%;" title="متصل الآن"></span>
+          <span id="sidebar-logged-user-name" style="font-weight:700; color:var(--text-primary); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">أ.د أحمد المراغي</span>
+        </div>
+        <span id="sidebar-logged-user-role" style="font-size:0.68rem; background:rgba(2,132,199,0.12); color:var(--primary); border:1px solid rgba(2,132,199,0.25); padding:1px 7px; border-radius:10px; font-weight:700; white-space:nowrap;">مدير المختبر</span>
+      </div>
+
+      <nav class="sidebar-nav">
+        <a class="nav-item active" data-view="dashboard">
+          <span class="nav-icon"><i data-lucide="layout-dashboard"></i></span>
+          <span>لوحة التحكم</span>
+        </a>
+
+        <a class="nav-item" data-view="reception">
+          <span class="nav-icon"><i data-lucide="user-plus"></i></span>
+          <span>الاستقبال والحجز</span>
+          <span class="nav-badge" id="badge-today-orders">0</span>
+        </a>
+
+        <a class="nav-item" data-view="patients">
+          <span class="nav-icon"><i data-lucide="users"></i></span>
+          <span>المرضى</span>
+        </a>
+
+        <a class="nav-item" data-view="samples">
+          <span class="nav-icon"><i data-lucide="test-tubes"></i></span>
+          <span>العينات والباركود</span>
+        </a>
+
+        <a class="nav-item" data-view="results">
+          <span class="nav-icon"><i data-lucide="clipboard-check"></i></span>
+          <span>إدخال ومراجعة النتائج</span>
+          <span class="nav-badge" id="badge-pending-results">0</span>
+        </a>
+
+        <a class="nav-item" data-view="medical-report">
+          <span class="nav-icon"><i data-lucide="printer"></i></span>
+          <span>التقرير الطبي والطباعة</span>
+        </a>
+
+        <a class="nav-item" data-view="verify">
+          <span class="nav-icon"><i data-lucide="qr-code"></i></span>
+          <span>تحقق من تقرير</span>
+        </a>
+
+        <a class="nav-item" data-view="finance">
+          <span class="nav-icon"><i data-lucide="wallet"></i></span>
+          <span>الخزينة والمصروفات</span>
+        </a>
+
+        <a class="nav-item" data-view="catalog">
+          <span class="nav-icon"><i data-lucide="flask-conical"></i></span>
+          <span>دليل التحاليل والباقات</span>
+        </a>
+
+        <a class="nav-item" data-view="reagents">
+          <span class="nav-icon"><i data-lucide="package"></i></span>
+          <span>المستلزمات والمخزون</span>
+        </a>
+
+        <a class="nav-item" data-view="qc">
+          <span class="nav-icon"><i data-lucide="activity"></i></span>
+          <span>مراقبة الجودة والأجهزة</span>
+        </a>
+
+        <a class="nav-item" data-view="manager-reports">
+          <span class="nav-icon"><i data-lucide="bar-chart-3"></i></span>
+          <span>تقارير الإدارة</span>
+        </a>
+
+        <a class="nav-item" data-view="settings">
+          <span class="nav-icon"><i data-lucide="settings"></i></span>
+          <span>إعدادات المعمل</span>
+        </a>
+
+        <a class="nav-item" data-view="staff">
+          <span class="nav-icon"><i data-lucide="shield-check"></i></span>
+          <span>فريق العمل والصلاحيات</span>
+        </a>
+
+        <a class="nav-item" data-view="audit">
+          <span class="nav-icon"><i data-lucide="history"></i></span>
+          <span>سجل التدقيق</span>
+        </a>
+      </nav>
+
+      <div class="sidebar-footer">
+        <!-- بطاقة حفظ حقوق البرمجة والنشر للمطور والشركة -->
+        <div class="sidebar-copyright-card" style="padding:6px 10px; margin-bottom:0; background:var(--bg-tertiary); border:1px solid var(--border-color); border-radius:var(--radius-sm); text-align:right;">
+          <div style="display:flex; justify-content:space-between; align-items:center; font-size:0.72rem; font-weight:700;">
+            <div style="display:flex; align-items:center; gap:4px; color:var(--primary);">
+              <i data-lucide="code-2" style="width:12px; height:12px;"></i>
+              <span>سند لتطوير البرمجيات</span>
+            </div>
+            <a href="https://wa.me/201501084747" target="_blank" rel="noopener noreferrer" style="color:var(--text-muted); font-size:0.68rem; font-family:var(--font-mono); text-decoration:none;" title="واتساب / اتصال">
+              01501084747 📲
+            </a>
+          </div>
+          <div style="display:flex; justify-content:space-between; align-items:center; font-size:0.65rem; color:var(--text-muted); margin-top:2px;">
+            <span>برمجة: <strong style="color:var(--text-primary);">م/ محمد الدباح 💻</strong></span>
+            <span>حلول المعامل الطبية الذكية</span>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- المحتوى الأساسي -->
+    <main class="main-wrapper">
+      <!-- الشريط العلوي (Topbar) -->
+      <header class="topbar">
+        <div class="topbar-title">
+          <button id="mobile-toggle-btn" class="action-icon-btn" style="display:none;" title="القائمة">
+            <i data-lucide="menu"></i>
+          </button>
+          <h2 id="current-page-title">لوحة التحكم والمؤشرات</h2>
+        </div>
+
+        <div class="topbar-actions">
+          <!-- بطاقة المستخدم الحالي المسجل للدخول -->
+          <div id="topbar-user-box" style="display:flex; align-items:center; gap:8px; background:var(--bg-card); padding:4px 12px; border-radius:var(--radius-md); border:1px solid var(--border-color); box-shadow:0 1px 3px rgba(0,0,0,0.06);" title="المستخدم النشط حالياً">
+            <div style="position:relative;">
+              <div id="topbar-user-avatar" style="width:30px; height:30px; border-radius:50%; background:linear-gradient(135deg, var(--primary), #0284c7); color:#fff; display:flex; align-items:center; justify-content:center; font-weight:800; font-size:0.85rem;">
+                أ
+              </div>
+              <span style="position:absolute; bottom:0; left:0; width:8px; height:8px; background-color:#10b981; border:2px solid var(--bg-card); border-radius:50%;" title="متصل الآن"></span>
+            </div>
+            <div style="line-height:1.2; text-align:right;">
+              <div id="topbar-user-name" style="font-weight:700; font-size:0.82rem; color:var(--text-primary); max-width:145px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
+                أ.د أحمد المراغي
+              </div>
+              <div id="topbar-user-role" style="font-size:0.68rem; color:var(--primary); font-weight:700;">
+                مدير المختبر
+              </div>
+            </div>
+          </div>
+
+          <div id="live-clock" style="font-family:var(--font-mono); font-size:0.85rem; color:var(--text-muted); font-weight:600;"></div>
+          
+          <button id="theme-toggle-btn" class="theme-toggle-btn" title="تبديل الوضع الليلي / النهاري">
+            <i data-lucide="sun" id="theme-icon"></i>
+          </button>
+
+          <button id="btn-logout-topbar" class="action-icon-btn" style="color:var(--danger); border-color:rgba(239, 68, 68, 0.3);" title="تسجيل الخروج">
+            <i data-lucide="log-out"></i>
+          </button>
+
+          <button id="topbar-new-patient-btn" class="btn btn-primary btn-sm">
+            <i data-lucide="plus"></i>
+            <span>حجز زيارة جديدة</span>
+          </button>
+        </div>
+      </header>
+
+      <!-- حاويات الشاشات (View Containers) -->
+      <div class="page-container">
+        
+        <!-- 1. لوحة التحكم -->
+        <section id="view-dashboard" class="app-view"></section>
+
+        <!-- 2. الاستقبال وحجز التحاليل -->
+        <section id="view-reception" class="app-view" style="display:none;"></section>
+
+        <!-- 2.5 المرضى وملف المريض -->
+        <section id="view-patients" class="app-view" style="display:none;"></section>
+
+        <!-- 2.6 تتبع العينات والباركود -->
+        <section id="view-samples" class="app-view" style="display:none;"></section>
+
+        <!-- 3. دليل التحاليل والباقات -->
+        <section id="view-catalog" class="app-view" style="display:none;"></section>
+
+        <!-- 4. إدخال ومراجعة النتائج الطبية -->
+        <section id="view-results" class="app-view" style="display:none;"></section>
+
+        <!-- 5. التقرير الطبي والطباعة -->
+        <section id="view-medical-report" class="app-view" style="display:none;"></section>
+
+        <!-- 6. الخزينة والمصروفات والتعاقدات -->
+        <section id="view-finance" class="app-view" style="display:none;"></section>
+
+        <!-- 7. إعدادات وهوية المختبر -->
+        <section id="view-settings" class="app-view" style="display:none;"></section>
+
+        <!-- 8. فريق العمل وإدارة الصلاحيات -->
+        <section id="view-staff" class="app-view" style="display:none;"></section>
+
+        <!-- 9. سجل التدقيق والمراقبة (للمدير فقط) -->
+        <section id="view-audit" class="app-view" style="display:none;"></section>
+
+        <!-- 10. تقارير الإدارة وساعات الذروة (للمدير فقط) -->
+        <section id="view-manager-reports" class="app-view" style="display:none;"></section>
+
+        <!-- 11. التحقق من صحة التقرير -->
+        <section id="view-verify" class="app-view" style="display:none;"></section>
+
+        <!-- 12. مخزون الكواشف والمستلزمات -->
+        <section id="view-reagents" class="app-view" style="display:none;"></section>
+
+        <!-- 13. مراقبة الجودة واستيراد الأجهزة -->
+        <section id="view-qc" class="app-view" style="display:none;"></section>
+
+      </div>
+    </main>
+  </div>
+
+  <!-- شريط التنقل السفلي للهواتف المحمولة (Mobile Bottom Nav) -->
+  <nav id="mobile-bottom-nav" class="mobile-bottom-nav" aria-label="التنقل السريع">
+    <button type="button" class="mobile-nav-btn" data-view="reception">
+      <i data-lucide="user-plus"></i>
+      <span>حجز</span>
+    </button>
+    <button type="button" class="mobile-nav-btn" data-view="results">
+      <i data-lucide="clipboard-check"></i>
+      <span>نتايج</span>
+    </button>
+    <button type="button" class="mobile-nav-btn" data-view="medical-report">
+      <i data-lucide="printer"></i>
+      <span>تقرير</span>
+    </button>
+    <button type="button" class="mobile-nav-btn" data-view="finance">
+      <i data-lucide="wallet"></i>
+      <span>خزينة</span>
+    </button>
+  </nav>
+
+  <!-- حاوية التنبيهات المنبثقة السريعة (Toast Alerts) -->
+  <div id="toast-container" class="toast-container"></div>
+
+  <!-- النافذة المنبثقة العامة (Modal) -->
+  <div id="app-modal" class="modal-overlay">
+    <div class="modal-container">
+      <div class="modal-header">
+        <h3 id="modal-title" class="card-title"></h3>
+        <button id="modal-close-btn" class="action-icon-btn" style="border:none; width:32px; height:32px;">
+          <i data-lucide="x"></i>
+        </button>
+      </div>
+      <div id="modal-body" class="modal-body"></div>
+      <div id="modal-footer" class="modal-footer"></div>
+    </div>
+  </div>
+
+  <!-- المحركات المشتركة وموديولات النظام -->
+  <script src="/shared/totals.js"></script>
+  <script src="/shared/ranges.js"></script>
+  <script src="/shared/formulas.js"></script>
+  <script src="js/utils/validator.js"></script>
+  <script src="js/utils/barcode.js"></script>
+  <script src="js/store.js"></script>
+  <script src="js/components/dashboard.js"></script>
+  <script src="js/components/managerReports.js"></script>
+  <script src="js/components/reception.js"></script>
+  <script src="js/components/patients.js"></script>
+  <script src="js/components/samples.js"></script>
+  <script src="js/components/catalog.js"></script>
+  <script src="js/components/labResults.js"></script>
+  <script src="js/components/medicalReport.js"></script>
+  <script src="js/components/verify.js"></script>
+  <script src="js/components/reagents.js"></script>
+  <script src="js/components/qc.js"></script>
+  <script src="js/components/finance.js"></script>
+  <script src="js/components/settings.js"></script>
+  <script src="js/components/staff.js"></script>
+  <script src="js/components/audit.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
