@@ -183,7 +183,7 @@ router.post('/change-password', authenticateToken, async (req, res) => {
 
   const user = await db.get('SELECT * FROM users WHERE id = ?', req.user.id);
   if (!user || !bcrypt.compareSync(String(currentPassword), user.password_hash)) {
-    return res.status(401).json({ error: 'كلمة المرور الحالية غير صحيحة.' });
+    return res.status(400).json({ error: 'كلمة المرور الحالية غير صحيحة.' });
   }
   if (bcrypt.compareSync(String(newPassword), user.password_hash)) {
     return res.status(400).json({ error: 'كلمة المرور الجديدة يجب أن تختلف عن الحالية.' });
