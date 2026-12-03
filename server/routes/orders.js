@@ -45,6 +45,20 @@ router.post('/', authenticateToken, requirePermission('create_order', 'حجز ز
   const cleanItems = [...new Set(testIds.filter(Boolean))];
   const { tests, packages } = await loadFullCatalog();
 
+  // رفض التحاليل المؤرشفة أو الباقات المعطلة من الحجوزات الجديدة
+  for (const itemId of cleanItems) {
+    const pkg = packages.find(p => p.id === itemId);
+    if (pkg && pkg.active === false) {
+      return res.status(400).json({ error: `الباقة "${pkg.nameAr}" معطلة ولا يمكن حجزها.` });
+    }
+    if (!pkg) {
+      const t = tests.find(x => x.id === itemId);
+      if (t && t.isActive === false) {
+        return res.status(400).json({ error: `التحليل "${t.nameAr}" مؤرشف ولا يمكن حجزه. يمكن استرجاعه من شاشة إدارة التحاليل.` });
+      }
+    }
+  }
+
   const checked = [];
   for (const itemId of cleanItems) {
     const overlap = LabTotals.findSelectionOverlap(itemId, checked, packages, tests);
@@ -70,17 +84,23 @@ router.post('/', authenticateToken, requirePermission('create_order', 'حجز ز
 
   const maxDiscPct = Number(await getSetting('maxDiscountPercent', 25)) || 25;
   const effectivePct = totals.subtotal > 0 ? (totals.discountAmount / totals.subtotal) * 100 : 0;
-  if (effectivePct > maxDiscPct + 0.01 && req.user.role_id !== 'director') {
+  if (effectivePct > maxDiscPct + 0.01) {
     return res.status(403).json({
-      error: `نسبة الخصم (${effectivePct.toFixed(1)}%) تتجاوز الحد الأقصى المسموح (${maxDiscPct}%). يتطلب موافقة مدير المختبر.`
+      error: `نسبة الخصم (${effectivePct.toFixed(1)}%) تتجاوز الحد الأقصى المسموح (${maxDiscPct}%).`
     });
   }
 
   const { orderId, barcode } = await generateOrderIds();
   const now = new Date().toISOString();
   const tendered = Math.max(0, Number(paidAmount) || 0);
+  if (tendered > totals.netAmount + 0.01) {
+    return res.status(400).json({
+      error: `المبلغ المدفوع (${LabTotals.round2(tendered)} ج.م) أكبر من صافي المطلوب (${totals.netAmount} ج.م). يرجى إدخال مبلغ لا يتجاوز المطلوب.`
+    });
+  }
   const actualPaid = LabTotals.round2(Math.min(tendered, totals.netAmount));
   const changeAmount = LabTotals.round2(Math.max(0, tendered - actualPaid));
+  const priceSnapshot = JSON.stringify(totals.lineItems.map(li => ({ id: li.id, type: li.type, price: li.price })));
 
   try {
     await db.transaction(async (tx) => {
@@ -89,14 +109,14 @@ router.post('/', authenticateToken, requirePermission('create_order', 'حجز ز
           id, barcode, patient_id, requested_items, tests_requested,
           discount_type, discount_value, discount_amount,
           home_collection, home_address, home_area, home_time, home_fee, home_status,
-          referred_by_doctor_id, payment_method, status, created_by, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
+          referred_by_doctor_id, payment_method, status, price_snapshot, created_by, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)
       `,
         orderId, barcode, patient.id,
         JSON.stringify(cleanItems), JSON.stringify(totals.expandedTestIds),
         discountType, Number(discountValue) || 0, totals.discountAmount,
         homeCollection ? 1 : 0, homeAddress, homeArea, homeTime, totals.homeFee, homeCollection ? 'assigned' : null,
-        referredByDoctorId || null, paymentMethod, req.user.name, now
+        referredByDoctorId || null, paymentMethod, priceSnapshot, req.user.name, now
       );
 
       if (actualPaid > 0 || tendered > 0) {
@@ -414,6 +434,24 @@ router.put('/:id', authenticateToken, requirePermission('edit_order', 'تعدي�
 
   const cleanItems = [...new Set(testIds.filter(Boolean))];
   const { tests, packages } = await loadFullCatalog();
+
+  // رفض التحاليل المؤرشفة أو الباقات المعطلة عند تعديل الحجز أيضاً
+  // (يُسمح بالعناصر الموجودة أصلاً في الحجز حتى لو أُرشفت لاحقاً، ويُرفض الجديد منها فقط)
+  const existingItems = new Set(JSON.parse(orderRow.requested_items || '[]'));
+  for (const itemId of cleanItems) {
+    if (existingItems.has(itemId)) continue;
+    const pkg = packages.find(p => p.id === itemId);
+    if (pkg && pkg.active === false) {
+      return res.status(400).json({ error: `الباقة "${pkg.nameAr}" معطلة ولا يمكن حجزها.` });
+    }
+    if (!pkg) {
+      const t = tests.find(x => x.id === itemId);
+      if (t && t.isActive === false) {
+        return res.status(400).json({ error: `التحليل "${t.nameAr}" مؤرشف ولا يمكن إضافته للحجز.` });
+      }
+    }
+  }
+
   const checked = [];
   for (const itemId of cleanItems) {
     const overlap = LabTotals.findSelectionOverlap(itemId, checked, packages, tests);
@@ -434,15 +472,16 @@ router.put('/:id', authenticateToken, requirePermission('edit_order', 'تعدي�
 
   const maxDiscPct = Number(await getSetting('maxDiscountPercent', 25)) || 25;
   const effectivePct = totals.subtotal > 0 ? (totals.discountAmount / totals.subtotal) * 100 : 0;
-  if (effectivePct > maxDiscPct + 0.01 && req.user.role_id !== 'director') {
+  if (effectivePct > maxDiscPct + 0.01) {
     return res.status(403).json({ error: `نسبة الخصم تتجاوز الحد المسموح (${maxDiscPct}%).` });
   }
 
   const now = new Date().toISOString();
+  const priceSnapshot = JSON.stringify(totals.lineItems.map(li => ({ id: li.id, type: li.type, price: li.price })));
   await db.run(`
-    UPDATE orders SET requested_items = ?, tests_requested = ?, discount_type = ?, discount_value = ?, discount_amount = ?, updated_at = ?
+    UPDATE orders SET requested_items = ?, tests_requested = ?, discount_type = ?, discount_value = ?, discount_amount = ?, price_snapshot = ?, updated_at = ?
     WHERE id = ?
-  `, JSON.stringify(cleanItems), JSON.stringify(totals.expandedTestIds), discountType, Number(discountValue) || 0, totals.discountAmount, now, orderRow.id);
+  `, JSON.stringify(cleanItems), JSON.stringify(totals.expandedTestIds), discountType, Number(discountValue) || 0, totals.discountAmount, priceSnapshot, now, orderRow.id);
 
   const updated = await hydrateOrder(await db.get('SELECT * FROM orders WHERE id = ?', orderRow.id), tests, packages);
   await logAudit({

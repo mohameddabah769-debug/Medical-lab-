@@ -97,6 +97,7 @@ async function initSchema() {
       custom_permissions TEXT DEFAULT NULL, -- JSON array or null
       failed_attempts INTEGER NOT NULL DEFAULT 0,
       locked_until TEXT DEFAULT NULL,
+      must_change_password INTEGER NOT NULL DEFAULT 0,
       joined_date TEXT,
       created_at TEXT NOT NULL
     );
@@ -232,6 +233,7 @@ async function initSchema() {
       validated_at TEXT DEFAULT NULL,
       validated_by TEXT DEFAULT NULL,
       verification_hash TEXT DEFAULT NULL,
+      price_snapshot TEXT DEFAULT NULL, -- JSON: أسعار العناصر وقت الحجز حتى لا تتأثر الزيارات القديمة بتغيير الأسعار
       created_by TEXT DEFAULT NULL,
       created_at TEXT NOT NULL,
       updated_at TEXT DEFAULT NULL,
@@ -424,6 +426,8 @@ async function initSchema() {
   }
 
   // ترقية أعمدة جدول المستلزمات والصلاحيات الجديدة
+  try { await db.exec("ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0"); } catch (_) {}
+  try { await db.exec("ALTER TABLE orders ADD COLUMN price_snapshot TEXT DEFAULT NULL"); } catch (_) {}
   try { await db.exec("ALTER TABLE reagents ADD COLUMN linked_test_id TEXT DEFAULT NULL"); } catch (_) {}
   try { await db.exec("ALTER TABLE reagents ADD COLUMN consume_per_test REAL NOT NULL DEFAULT 1"); } catch (_) {}
 

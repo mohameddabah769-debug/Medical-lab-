@@ -33,10 +33,22 @@ async function authenticateToken(req, res, next) {
       return res.status(401).json({ error: `تم تسجيل الخروج تلقائياً لعدم النشاط لأكثر من ${inactivityMins} دقيقة.` });
     }
 
-    const user = await db.get('SELECT id, name, username, role_id, phone, email, status, custom_permissions, joined_date FROM users WHERE id = ?', session.user_id);
+    const user = await db.get('SELECT id, name, username, role_id, phone, email, status, custom_permissions, must_change_password, joined_date FROM users WHERE id = ?', session.user_id);
     if (!user || user.status !== 'active') {
       await db.run('DELETE FROM sessions WHERE token = ?', token);
       return res.status(401).json({ error: 'الحساب غير موجود أو تم تعطيله من قبل الإدارة.' });
+    }
+
+    // إجبار تغيير كلمة السر عند أول دخول: لا يسمح بأي عملية أخرى قبل تغييرها
+    if (user.must_change_password === 1) {
+      const allowedWhileMustChange = ['/api/auth/me', '/api/auth/logout', '/api/auth/change-password'];
+      const reqPath = (req.originalUrl || '').split('?')[0];
+      if (!allowedWhileMustChange.includes(reqPath)) {
+        return res.status(403).json({
+          code: 'PASSWORD_CHANGE_REQUIRED',
+          error: 'يجب تغيير كلمة السر المؤقتة قبل استخدام النظام.'
+        });
+      }
     }
 
     const role = await db.get('SELECT * FROM roles WHERE id = ?', user.role_id);

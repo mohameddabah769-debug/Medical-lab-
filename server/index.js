@@ -1,7 +1,7 @@
 const path = require('path');
 const express = require('express');
 const { ready } = require('./db');
-const { seedDatabaseIfEmpty } = require('./seed');
+const { seedDatabaseIfEmpty, flagUsersWithDefaultPasswords } = require('./seed');
 const { scheduleDailyBackup } = require('./backup');
 
 const authRoutes = require('./routes/auth');
@@ -27,6 +27,7 @@ app.use(express.urlencoded({ extended: true }));
 const bootPromise = (async () => {
   await ready;
   await seedDatabaseIfEmpty();
+  await flagUsersWithDefaultPasswords();
   scheduleDailyBackup();
 })();
 

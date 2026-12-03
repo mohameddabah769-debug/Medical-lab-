@@ -1,30 +1,53 @@
 const fs = require('fs');
 const path = require('path');
 const PDFDocument = require('pdfkit');
-const arabicReshaper = require('arabic-reshaper');
-const bidiFactory = require('bidi-js');
 const QRCode = require('qrcode');
+const reshaper = require('arabic-reshaper');
+const bidiFactory = require('bidi-js');
 const LabRanges = require('../shared/ranges');
 
 const bidi = bidiFactory();
+
 const FONT_PATH = path.join(__dirname, 'fonts', 'tahoma.ttf');
 const LOGO_PATH = path.join(__dirname, '..', 'public', 'assets', 'serum-logo.jpg');
 
-function hasArabic(str) {
-  return /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/.test(String(str || ''));
-}
-
+// كيفية عرض العربي بشكل صحيح في pdfkit:
+// ١) pdfkit يقسم النص عند المسافات إلى مقاطع، وكل مقطع يمر على fontkit الذي يعكس
+//    ترتيب الحروف داخل المقطع فقط (بدون إعادة ترتيب المقاطع)، فيظهر ترتيب الكلمات معكوساً.
+// ٢) الحل: نشبّك الحروف بـ arabic-reshaper ثم نعيد ترتيب النص بالكامل بـ bidi-js
+//    (الترتيب المرئي النهائي)، ونمنع fontkit من العكس مرة أخرى بفرض الاتجاه ltr
+//    عبر forceLtrLayout بالأسفل. الحروف تُرسم كما هي بالترتيب المرئي الصحيح.
+// ٣) مقاطع الأرقام/الحروف اللاتينية تُغلَّف بعلامات عزل (LRI/PDI) أثناء حساب الترتيب
+//    حتى لا تنعكس الأرقام ذات الفواصل (مثل الباركود 261203-0001)، ثم تُزال العلامات بعد ذلك.
+const ARABIC_RE = /[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/;
+const LATIN_RUN_RE = /[A-Za-z0-9]+(?:[-+.,/:][A-Za-z0-9]+)+/g;
+const ISOLATE_MARKS_RE = /[\u2066-\u2069\u200E\u200F]/g;
 function shapeText(str) {
   const s = String(str === undefined || str === null ? '' : str).trim();
-  if (!s) return '';
-  if (!hasArabic(s)) return s;
-  try {
-    const reshaped = arabicReshaper.convertArabic(s);
-    const levels = bidi.getEmbeddingLevels(reshaped, 'rtl');
-    return bidi.getReorderedString(reshaped, levels);
-  } catch (_) {
-    return s;
-  }
+  if (!s || !ARABIC_RE.test(s)) return s;
+  const wrapped = s.replace(LATIN_RUN_RE, (m) => `\u2066${m}\u2069`);
+  const reshaped = reshaper.convertArabic(wrapped);
+  const reordered = bidi.getReorderedString(reshaped, bidi.getEmbeddingLevels(reshaped));
+  return reordered.replace(ISOLATE_MARKS_RE, '');
+}
+
+// يجبر محرك الخط على عدم عكس ترتيب الحروف (النص يصله مرتباً مرئياً بالفعل).
+// يُستدعى مرة واحدة بعد اختيار الخط، ولا يغير شيئاً في النصوص اللاتينية.
+function forceLtrLayout(doc) {
+  const pdfFont = doc._font;
+  if (!pdfFont || typeof pdfFont.layoutRun !== 'function' || pdfFont.__ltrForced) return;
+  pdfFont.__ltrForced = true;
+  pdfFont.layoutRun = function (text, features) {
+    const run = this.font.layout(text, features, null, null, 'ltr');
+    for (let i = 0; i < run.positions.length; i++) {
+      const position = run.positions[i];
+      for (const key in position) {
+        position[key] *= this.scale;
+      }
+      position.advanceWidth = run.glyphs[i].advanceWidth * this.scale;
+    }
+    return run;
+  };
 }
 
 async function generateReportPdf(order, patient, lab, tests, verifyUrl) {
@@ -55,6 +78,7 @@ async function generateReportPdf(order, patient, lab, tests, verifyUrl) {
       if (fs.existsSync(FONT_PATH)) {
         doc.registerFont('Tahoma', FONT_PATH);
         doc.font('Tahoma');
+        forceLtrLayout(doc);
       }
 
       const pageW = doc.page.width - 72; // 595 - 72 = 523
@@ -248,8 +272,12 @@ async function generateReportPdf(order, patient, lab, tests, verifyUrl) {
       const range = doc.bufferedPageRange();
       for (let i = range.start; i < range.start + range.count; i++) {
         doc.switchToPage(i);
+        // تخطي الهامش السفلي حتى لا يقفز رقم الصفحة إلى صفحة جديدة فارغة
+        const oldBottom = doc.page.margins.bottom;
+        doc.page.margins.bottom = 0;
         doc.fillColor('#94a3b8').fontSize(7.5)
-          .text(`${i + 1} / ${range.count}`, leftX, doc.page.height - 28, { width: pageW, align: 'center' });
+          .text(`${i + 1} / ${range.count}`, leftX, doc.page.height - 28, { width: pageW, align: 'center', lineBreak: false });
+        doc.page.margins.bottom = oldBottom;
       }
 
       doc.end();

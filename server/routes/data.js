@@ -5,6 +5,13 @@ const LabTotals = require('../../shared/totals');
 
 const router = express.Router();
 
+// إخفاء اسم المريض في صفحة التحقق العامة: الأحرف الأولى فقط (مثال: محمد أحمد علي -> م. أ. ع.)
+function maskPatientName(fullName) {
+  const parts = String(fullName || '').trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return 'غير محدد';
+  return parts.map(p => p[0] + '.').join(' ');
+}
+
 async function loadFullCatalog() {
   const [testRows, paramRows, rangeRows, pkgRows] = await Promise.all([
     db.all('SELECT * FROM test_catalog ORDER BY category, name_ar'),
@@ -52,13 +59,31 @@ async function loadFullCatalog() {
 
 async function hydrateOrder(o, tests, packages, preloaded = null) {
   const reqItems = JSON.parse(o.requested_items || '[]');
+
+  // لقطة الأسعار وقت الحجز: الزيارات القديمة لا تتغير حساباتها عند تعديل سعر تحليل في الدليل
+  let priceOverrides = null;
+  if (o.price_snapshot) {
+    try {
+      const snap = JSON.parse(o.price_snapshot);
+      if (Array.isArray(snap)) {
+        priceOverrides = new Map(snap.map(s => [s.id, Number(s.price)]));
+      }
+    } catch (_) { priceOverrides = null; }
+  }
+  let effTests = tests;
+  let effPackages = packages;
+  if (priceOverrides && priceOverrides.size > 0) {
+    effTests = tests.map(t => priceOverrides.has(t.id) ? { ...t, price: priceOverrides.get(t.id) } : t);
+    effPackages = packages.map(p => priceOverrides.has(p.id) ? { ...p, price: priceOverrides.get(p.id) } : p);
+  }
+
   const payments = preloaded
     ? (preloaded.paymentsByOrder.get(o.id) || [])
     : await db.all('SELECT * FROM payments WHERE order_id = ? ORDER BY created_at ASC', o.id);
   const totals = LabTotals.computeOrderTotals({
     requestedItems: reqItems,
-    testsCatalog: tests,
-    packagesCatalog: packages,
+    testsCatalog: effTests,
+    packagesCatalog: effPackages,
     discountType: o.discount_type || 'fixed',
     discountValue: o.discount_value ?? o.discount_amount ?? 0,
     homeFee: o.home_fee || 0,
@@ -286,7 +311,7 @@ router.get('/verify/:code', async (req, res) => {
     valid: row.status === 'validated',
     orderId: row.id,
     barcode: row.barcode,
-    patientName: row.patient_name || 'غير محدد',
+    patientName: maskPatientName(row.patient_name),
     status: row.status,
     validatedAt: row.validated_at,
     validatedBy: row.validated_by,

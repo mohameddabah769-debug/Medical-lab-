@@ -86,11 +86,13 @@ window.LabValidator = {
    * تنسيق صيغة المدى الطبيعي للعرض والطباعة
    */
   formatRange(min, max, unit) {
-    if (min !== undefined && max !== undefined) {
+    const hasMin = min !== undefined && min !== null && min !== '';
+    const hasMax = max !== undefined && max !== null && max !== '';
+    if (hasMin && hasMax) {
       return `${min} - ${max} ${unit || ''}`.trim();
-    } else if (max !== undefined) {
+    } else if (hasMax) {
       return `< ${max} ${unit || ''}`.trim();
-    } else if (min !== undefined) {
+    } else if (hasMin) {
       return `> ${min} ${unit || ''}`.trim();
     }
     return "حسب المعيار";

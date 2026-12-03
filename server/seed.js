@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 const { db, getSetting, setSetting } = require('./db');
 
@@ -99,25 +100,46 @@ async function seedDatabaseIfEmpty() {
         roleId, roleTitles[roleId].title, roleTitles[roleId].color, JSON.stringify(perms));
     }
 
-    // 3. Users (hashed passwords with bcrypt)
+    // 3. أول مستخدم أدمن: يُنشأ من متغيرات البيئة فقط (بدون أي بيانات دخول افتراضية في الكود)
+    //    ADMIN_USERNAME / ADMIN_PASSWORD / ADMIN_NAME
+    //    لو ADMIN_PASSWORD غير موجودة تُولّد كلمة سر عشوائية قوية تُطبع مرة واحدة في سجل السيرفر.
+    //    في الحالتين يُجبر الأدمن على تغيير كلمة السر عند أول دخول.
     if (userCount === 0) {
-      const staffList = (legacy && legacy.staff) ? legacy.staff : [
-        { id: 'STAFF-101', name: 'أ.د أحمد المراغي', username: 'dr_ahmed', password: 'admin123', role: 'director', phone: '01061615225', email: 'serum.lab@gmail.com', joinedDate: '2024-01-15' }
-      ];
-      for (const s of staffList) {
-        const hash = bcrypt.hashSync(s.password || 'admin123', 10);
-        await tx.run(`
-          INSERT INTO users (id, name, username, password_hash, role_id, phone, email, status, joined_date, created_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)
-        `, s.id, s.name, s.username, hash, s.role, s.phone || '', s.email || '', s.joinedDate || now.slice(0, 10), now);
+      const adminUsername = String(process.env.ADMIN_USERNAME || 'admin').trim().toLowerCase();
+      const adminName = String(process.env.ADMIN_NAME || 'مدير المختبر').trim();
+      let adminPassword = String(process.env.ADMIN_PASSWORD || '').trim();
+      let generatedPassword = null;
+      if (!adminPassword) {
+        generatedPassword = crypto.randomBytes(9).toString('base64').replace(/[^a-zA-Z0-9]/g, '').slice(0, 12);
+        adminPassword = generatedPassword;
+      }
+      if (adminPassword.length < 8) {
+        throw new Error('ADMIN_PASSWORD يجب ألا تقل عن 8 أحرف.');
+      }
+      const hash = bcrypt.hashSync(adminPassword, 10);
+      await tx.run(`
+        INSERT INTO users (id, name, username, password_hash, role_id, phone, email, status, must_change_password, joined_date, created_at)
+        VALUES (?, ?, ?, ?, 'director', '', '', 'active', 1, ?, ?)
+      `, 'STAFF-001', adminName, adminUsername, hash, now.slice(0, 10), now);
+      if (generatedPassword) {
+        console.log('========================================================');
+        console.log('  تم إنشاء حساب الأدمن الأول.');
+        console.log(`  اسم المستخدم: ${adminUsername}`);
+        console.log(`  كلمة السر المؤقتة (تُطبع مرة واحدة فقط): ${generatedPassword}`);
+        console.log('  سيطلب النظام تغييرها عند أول تسجيل دخول.');
+        console.log('========================================================');
       }
     }
 
     // 4. Test Catalog (52 tests) + Parameters
-    if (testCount === 0 && legacy && Array.isArray(legacy.tests)) {
+    //    يُدرج كل تحليل ناقص على حدة (idempotent) حتى لا تتوقف التهيئة لو وُجد صف واحد من ترقية سابقة
+    if (legacy && Array.isArray(legacy.tests)) {
       const choiceCodes = new Set(['URINE', 'STOOL', 'HCV', 'HBSAG', 'PREG', 'HPYLORI', 'BLOOD_GRP', 'WIDAL', 'BRUCELLA', 'RF', 'CRP', 'ASOT']);
 
       for (const t of legacy.tests) {
+        const exists = await tx.get('SELECT id FROM test_catalog WHERE id = ?', t.id);
+        if (exists) continue;
+
         const isChoice = choiceCodes.has((t.code || '').toUpperCase()) ||
           (t.parameters && t.parameters.some(p => p.min === undefined && p.max === undefined));
         const rType = isChoice ? 'choice' : 'numeric';
@@ -169,7 +191,27 @@ async function seedDatabaseIfEmpty() {
   });
 }
 
+// أي حساب ما زال يستخدم كلمة سر افتراضية قديمة (من النسخ التجريبية السابقة)
+// يُجبر على تغييرها عند أول دخول بعد هذا التحديث.
+async function flagUsersWithDefaultPasswords() {
+  const defaultPasswords = ['admin123', 'tech123', 'recep123', 'acc123', '123456', 'password'];
+  const users = await db.all('SELECT id, username, password_hash, must_change_password FROM users');
+  for (const u of users) {
+    if (u.must_change_password === 1) continue;
+    for (const p of defaultPasswords) {
+      try {
+        if (bcrypt.compareSync(p, u.password_hash)) {
+          await db.run('UPDATE users SET must_change_password = 1 WHERE id = ?', u.id);
+          console.log(`[security] الحساب "${u.username}" كان يستخدم كلمة سر افتراضية - سيُطلب تغييرها عند أول دخول.`);
+          break;
+        }
+      } catch (_) {}
+    }
+  }
+}
+
 module.exports = {
   ACTION_PERMISSIONS,
-  seedDatabaseIfEmpty
+  seedDatabaseIfEmpty,
+  flagUsersWithDefaultPasswords
 };

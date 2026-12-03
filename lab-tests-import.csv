@@ -1,0 +1,29 @@
+﻿name_ar,name_en,price
+"صورة دم","CBC",200
+"سكر عشوائي","RBS",50
+"سكر تراكمي","HbA1c",200
+"بول","Urine",50
+"براز","Stool",50
+"H. pylori Ag (براز)","H. pylori Ag (Stool)",200
+"صفراء كلية","Bilirubin Total",120
+"حمل عادي (سيرم)","Pregnancy in Serum",80
+"حمل رقمي","BHCG",200
+"مزرعة بول","Urine culture",200
+"CRP","CRP",80
+"ASOT","ASOT",80
+"RF","RF",80
+"ESR","ESR",60
+"HCV","HCV",120
+"HBsAg","HBsAg",120
+"HIV","HIV",120
+"PCR HCV","PCR HCV",400
+"PCR HBV","PCR HBV",400
+"فيتامين د","Vit D",400
+"فيريتين","Ferritin",250
+"Amyloid A Protein","Amyloid A Protein",500
+"أنيميا (Hgb electrophoresis)","Hgb electrophoresis",100
+"AMH","AMH",500
+"سائل منوي","Semen analysis",200
+"كالسيوم كلي","Calcium Total",150
+"تحليل مخدرات","Drug test",300
+"widal","Widal",200

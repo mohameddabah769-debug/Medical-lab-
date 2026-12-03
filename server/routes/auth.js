@@ -128,6 +128,7 @@ router.post('/login', async (req, res) => {
 
   res.json({
     token,
+    mustChangePassword: user.must_change_password === 1,
     user: {
       id: user.id,
       name: user.name,
@@ -173,17 +174,23 @@ router.post('/change-password', authenticateToken, async (req, res) => {
   if (!currentPassword || !newPassword) {
     return res.status(400).json({ error: 'يرجى إدخال كلمة المرور الحالية والجديدة.' });
   }
-  if (String(newPassword).length < 6) {
-    return res.status(400).json({ error: 'يجب أن لا تقل كلمة المرور الجديدة عن 6 أحرف.' });
+  if (String(newPassword).length < 8) {
+    return res.status(400).json({ error: 'يجب أن لا تقل كلمة المرور الجديدة عن 8 أحرف.' });
+  }
+  if (!/[a-zA-Z]/.test(String(newPassword)) || !/[0-9]/.test(String(newPassword))) {
+    return res.status(400).json({ error: 'كلمة المرور الجديدة يجب أن تحتوي على حروف وأرقام معاً.' });
   }
 
   const user = await db.get('SELECT * FROM users WHERE id = ?', req.user.id);
   if (!user || !bcrypt.compareSync(String(currentPassword), user.password_hash)) {
     return res.status(401).json({ error: 'كلمة المرور الحالية غير صحيحة.' });
   }
+  if (bcrypt.compareSync(String(newPassword), user.password_hash)) {
+    return res.status(400).json({ error: 'كلمة المرور الجديدة يجب أن تختلف عن الحالية.' });
+  }
 
   const newHash = bcrypt.hashSync(String(newPassword), 10);
-  await db.run('UPDATE users SET password_hash = ? WHERE id = ?', newHash, user.id);
+  await db.run('UPDATE users SET password_hash = ?, must_change_password = 0 WHERE id = ?', newHash, user.id);
 
   await logAudit({
     userId: req.user.id,

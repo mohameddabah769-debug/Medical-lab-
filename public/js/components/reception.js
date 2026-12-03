@@ -12,8 +12,8 @@ window.ReceptionComponent = {
     if (!container) return;
 
     this.matchedPatientId = null;
-    const tests = window.store.state.tests;
-    const packages = window.store.state.packages;
+    const tests = window.store.state.tests.filter(t => t.isActive !== false);
+    const packages = window.store.state.packages.filter(p => p.active !== false);
     const contracts = window.store.state.contracts;
 
     container.innerHTML = `
@@ -139,7 +139,7 @@ window.ReceptionComponent = {
                   </thead>
                   <tbody>
                     ${tests.map(t => `
-                      <tr class="test-row-item" data-search="${t.code.toLowerCase()} ${t.nameAr.toLowerCase()} ${t.nameEn.toLowerCase()}">
+                      <tr class="test-row-item" data-search="${t.code.toLowerCase()} ${t.nameAr.toLowerCase()} ${t.nameEn.toLowerCase()} ${String(t.category || '').toLowerCase()}">
                         <td><strong>${t.code}</strong></td>
                         <td>
                           <strong>${t.nameAr}</strong>

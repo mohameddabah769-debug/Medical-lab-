@@ -42,6 +42,11 @@ class LabApp {
     const ok = await window.store.initSession();
     if (ok) {
       this.hideLogin();
+      if (window.store.state.mustChangePassword) {
+        const changed = await this.forcePasswordChange();
+        if (!changed) { this.showLogin(); return; }
+        await window.store.refreshAll();
+      }
       this.syncLabProfileUI(window.store.state.labProfile);
       this.updateUserInterfaceForRole();
       this.navigateTo(window.store.state.currentView || "dashboard");
@@ -49,6 +54,74 @@ class LabApp {
     } else {
       this.showLogin();
     }
+  }
+
+  // ==========================================
+  // نافذة إجبارية لتغيير كلمة السر المؤقتة عند أول دخول
+  // ==========================================
+  forcePasswordChange() {
+    return new Promise((resolve) => {
+      const overlay = document.createElement('div');
+      overlay.id = 'force-pwd-overlay';
+      overlay.style.cssText = 'position:fixed; inset:0; background:rgba(2,6,23,0.85); display:flex; align-items:center; justify-content:center; z-index:9999; padding:16px;';
+      overlay.innerHTML = `
+        <div class="card" style="max-width:420px; width:100%; padding:24px;">
+          <h3 style="margin-bottom:8px; color:var(--primary); font-weight:800;">تغيير كلمة السر مطلوب</h3>
+          <p style="font-size:0.86rem; color:var(--text-muted); margin-bottom:16px;">
+            هذه أول مرة تدخل بها بحسابك (أو تمت إعادة تعيين كلمة السر). اختر كلمة سر جديدة قوية (8 أحرف على الأقل وتجمع حروفاً وأرقاماً) للمتابعة.
+          </p>
+          <form id="force-pwd-form">
+            <div class="form-group" style="margin-bottom:12px;">
+              <label class="form-label">كلمة السر الحالية (المؤقتة)</label>
+              <input type="password" id="force-pwd-current" class="form-control" required autocomplete="current-password" />
+            </div>
+            <div class="form-group" style="margin-bottom:12px;">
+              <label class="form-label">كلمة السر الجديدة</label>
+              <input type="password" id="force-pwd-new" class="form-control" minlength="8" required autocomplete="new-password" />
+            </div>
+            <div class="form-group" style="margin-bottom:16px;">
+              <label class="form-label">تأكيد كلمة السر الجديدة</label>
+              <input type="password" id="force-pwd-confirm" class="form-control" minlength="8" required autocomplete="new-password" />
+            </div>
+            <div id="force-pwd-error" style="display:none; color:var(--danger); font-size:0.84rem; margin-bottom:12px;"></div>
+            <button type="submit" id="force-pwd-submit" class="btn btn-primary" style="width:100%;">حفظ كلمة السر والدخول</button>
+          </form>
+        </div>
+      `;
+      document.body.appendChild(overlay);
+
+      const form = overlay.querySelector('#force-pwd-form');
+      const errBox = overlay.querySelector('#force-pwd-error');
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const current = overlay.querySelector('#force-pwd-current').value;
+        const next = overlay.querySelector('#force-pwd-new').value;
+        const confirm = overlay.querySelector('#force-pwd-confirm').value;
+        errBox.style.display = 'none';
+
+        if (next !== confirm) {
+          errBox.textContent = 'تأكيد كلمة السر غير مطابق.';
+          errBox.style.display = 'block';
+          return;
+        }
+        const btn = overlay.querySelector('#force-pwd-submit');
+        btn.disabled = true;
+        try {
+          await window.store.apiFetch('/api/auth/change-password', {
+            method: 'POST',
+            body: JSON.stringify({ currentPassword: current, newPassword: next })
+          });
+          window.store.state.mustChangePassword = false;
+          overlay.remove();
+          this.showToast('تم تغيير كلمة السر بنجاح', 'success');
+          resolve(true);
+        } catch (err) {
+          errBox.textContent = err.message || 'تعذر تغيير كلمة السر.';
+          errBox.style.display = 'block';
+          btn.disabled = false;
+        }
+      });
+    });
   }
 
   // ==========================================
@@ -94,6 +167,11 @@ class LabApp {
 
         if (result.success) {
           this.hideLogin();
+          if (result.mustChangePassword) {
+            const changed = await this.forcePasswordChange();
+            if (!changed) { this.showLogin(); return; }
+            await window.store.refreshAll();
+          }
           this.syncLabProfileUI(window.store.state.labProfile);
           this.updateUserInterfaceForRole();
           this.navigateTo(window.store.state.currentView || "dashboard");

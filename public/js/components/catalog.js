@@ -10,7 +10,9 @@ window.CatalogComponent = {
     const container = document.getElementById("view-catalog");
     if (!container) return;
 
-    const tests = window.store.state.tests;
+    const allTests = window.store.state.tests;
+    const tests = allTests.filter(t => t.isActive !== false);
+    const archivedTests = allTests.filter(t => t.isActive === false);
     const packages = window.store.state.packages;
     const canManageCatalog = window.store.hasPermission('manage_catalog');
 
@@ -31,6 +33,10 @@ window.CatalogComponent = {
             <button id="btn-add-package-modal" class="btn btn-outline btn-sm">
               <i data-lucide="package-plus"></i>
               <span>إنشاء باقة تحاليل (عرض)</span>
+            </button>
+            <button id="btn-import-csv-modal" class="btn btn-outline btn-sm">
+              <i data-lucide="upload"></i>
+              <span>استيراد قائمة CSV</span>
             </button>
           </div>
           ` : ''}
@@ -162,6 +168,44 @@ window.CatalogComponent = {
             }).join("")}
           </div>
         </div>
+
+        ${canManageCatalog && archivedTests.length > 0 ? `
+        <!-- التحاليل المؤرشفة (محذوفة ظاهرياً وتبقى في الزيارات القديمة) -->
+        <details style="margin-top:18px; border:1px dashed var(--border-color); border-radius:var(--radius-md); padding:12px 16px;">
+          <summary style="cursor:pointer; font-weight:700; color:var(--text-secondary);">
+            🗄️ التحاليل المؤرشفة (${archivedTests.length}) - لا تظهر في الحجوزات الجديدة وتبقى في الزيارات القديمة
+          </summary>
+          <div class="table-responsive" style="margin-top:12px;">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>الكود</th>
+                  <th>اسم التحليل</th>
+                  <th>القسم</th>
+                  <th>السعر</th>
+                  <th style="text-align:center;">استرجاع</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${archivedTests.map(t => `
+                  <tr style="opacity:0.75;">
+                    <td><strong style="font-family:var(--font-mono);">${t.code}</strong></td>
+                    <td>${t.nameAr} <small style="color:var(--text-muted);">${t.nameEn}</small></td>
+                    <td><span class="badge badge-info">${t.category}</span></td>
+                    <td>${t.price} ج.م</td>
+                    <td style="text-align:center;">
+                      <button class="btn btn-outline btn-sm btn-restore-test" data-id="${t.id}" style="color:var(--success-text);">
+                        <i data-lucide="undo-2" style="width:14px;height:14px;"></i>
+                        <span>استرجاع</span>
+                      </button>
+                    </td>
+                  </tr>
+                `).join("")}
+              </tbody>
+            </table>
+          </div>
+        </details>
+        ` : ''}
       </div>
     `;
 
@@ -200,6 +244,11 @@ window.CatalogComponent = {
       this.showAddTestModal();
     });
 
+    // فتح نافذة استيراد CSV
+    document.getElementById("btn-import-csv-modal")?.addEventListener("click", () => {
+      this.showImportCsvModal();
+    });
+
     // فتح نافذة إنشاء باقة
     document.getElementById("btn-add-package-modal")?.addEventListener("click", () => {
       this.showAddPackageModal();
@@ -213,18 +262,32 @@ window.CatalogComponent = {
       });
     });
 
-    // حذف تحليل
+    // أرشفة تحليل (حذف ظاهري مع بقاء السجلات القديمة)
     container.querySelectorAll(".btn-delete-test").forEach(btn => {
       btn.addEventListener("click", async () => {
         const id = btn.getAttribute("data-id");
-        if (confirm("هل أنت متأكد من حذف هذا التحليل من الدليل؟")) {
+        if (confirm("سيتم أرشفة هذا التحليل: يختفي من الحجوزات الجديدة وتبقى الزيارات والفواتير القديمة كما هي. يمكنك استرجاعه لاحقاً من قسم المؤرشفة. متابعة؟")) {
           try {
             await window.store.deleteTest(id);
-            window.app.showToast("تم حذف التحليل بنجاح", "success");
+            window.app.showToast("تم أرشفة التحليل بنجاح", "success");
             this.render();
           } catch (err) {
             window.app.showToast(err.message, "error");
           }
+        }
+      });
+    });
+
+    // استرجاع تحليل مؤرشف
+    container.querySelectorAll(".btn-restore-test").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        const id = btn.getAttribute("data-id");
+        try {
+          await window.store.restoreTest(id);
+          window.app.showToast("تم استرجاع التحليل وأصبح متاحاً للحجز", "success");
+          this.render();
+        } catch (err) {
+          window.app.showToast(err.message, "error");
         }
       });
     });
@@ -237,16 +300,97 @@ window.CatalogComponent = {
       });
     });
 
-    // حذف باقة
+    // تعطيل باقة (إخفاء من الحجوزات الجديدة)
     container.querySelectorAll(".btn-delete-package").forEach(btn => {
-      btn.addEventListener("click", () => {
+      btn.addEventListener("click", async () => {
         const id = btn.getAttribute("data-id");
-        if (confirm("هل أنت متأكد من حذف هذه الباقة من العروض؟")) {
-          window.store.deletePackage(id);
-          window.app.showToast("تم حذف الباقة بنجاح", "success");
-          this.render();
+        if (confirm("سيتم تعطيل هذه الباقة وإخفاؤها من الحجوزات الجديدة (تبقى الفواتير القديمة كما هي). متابعة؟")) {
+          try {
+            await window.store.deletePackage(id);
+            window.app.showToast("تم تعطيل الباقة بنجاح", "success");
+            this.render();
+          } catch (err) {
+            window.app.showToast(err.message, "error");
+          }
         }
       });
+    });
+  },
+
+  showImportCsvModal() {
+    const modalTitle = document.getElementById("modal-title");
+    const modalBody = document.getElementById("modal-body");
+    const modalFooter = document.getElementById("modal-footer");
+
+    modalTitle.innerHTML = `<i data-lucide="upload" style="color:var(--primary);"></i> استيراد قائمة تحاليل من ملف CSV`;
+
+    modalBody.innerHTML = `
+      <div style="font-size:0.86rem; color:var(--text-secondary); margin-bottom:14px; line-height:1.8;">
+        ارفع ملف CSV فيه قائمة التحاليل والأسعار دفعة واحدة. أول سطر يجب أن يكون العناوين:
+        <code style="direction:ltr; display:block; background:var(--bg-tertiary); padding:8px; border-radius:6px; margin-top:6px;">name_ar,name_en,price</code>
+        ويمكن إضافة أعمدة اختيارية: <code>code, category, tube</code>.
+        التحليل الموجود بنفس الكود يتحدث سعره، والجديد يُضاف.
+      </div>
+      <div class="form-group" style="margin-bottom:12px;">
+        <label class="form-label">ملف CSV</label>
+        <input type="file" id="csv-file-input" class="form-control" accept=".csv,text/csv,text/plain" />
+      </div>
+      <div class="form-group">
+        <label class="form-label">أو الصق محتوى الملف هنا</label>
+        <textarea id="csv-text-input" class="form-control" rows="8" style="direction:ltr; font-family:var(--font-mono); font-size:0.8rem;" placeholder="name_ar,name_en,price"></textarea>
+      </div>
+      <div id="csv-import-result" style="display:none; margin-top:12px; font-size:0.86rem;"></div>
+    `;
+
+    modalFooter.innerHTML = `
+      <button id="btn-run-csv-import" class="btn btn-primary">
+        <i data-lucide="check"></i>
+        <span>بدء الاستيراد</span>
+      </button>
+      <button id="btn-close-modal" class="btn btn-outline">إغلاق</button>
+    `;
+
+    window.app.openModal();
+    if (window.lucide) window.lucide.createIcons();
+
+    document.getElementById("btn-close-modal").addEventListener("click", () => window.app.closeModal());
+
+    const fileInput = document.getElementById("csv-file-input");
+    const textInput = document.getElementById("csv-text-input");
+    fileInput.addEventListener("change", () => {
+      const f = fileInput.files && fileInput.files[0];
+      if (!f) return;
+      const reader = new FileReader();
+      reader.onload = () => { textInput.value = String(reader.result || ''); };
+      reader.readAsText(f, 'utf-8');
+    });
+
+    document.getElementById("btn-run-csv-import").addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      const resultBox = document.getElementById("csv-import-result");
+      const csvText = textInput.value;
+      if (!csvText.trim()) {
+        window.app.showToast("اختر ملف CSV أو الصق محتواه أولاً", "error");
+        return;
+      }
+      btn.disabled = true;
+      try {
+        const res = await window.store.importCatalogCsv(csvText);
+        resultBox.style.display = 'block';
+        resultBox.innerHTML = `
+          <div style="padding:12px; border-radius:var(--radius-sm); background:#ecfdf5; border:1px solid #a7f3d0; color:#065f46;">
+            ✅ تم الاستيراد: <strong>${res.created}</strong> تحليل جديد، <strong>${res.updated}</strong> تحديث لتحاليل موجودة.
+            ${res.errors && res.errors.length ? `<div style="margin-top:8px; color:#b45309;">⚠ أسطر تم تخطيها:<br>${res.errors.join('<br>')}</div>` : ''}
+          </div>
+        `;
+        window.app.showToast("تم استيراد قائمة التحاليل", "success");
+        this.render();
+      } catch (err) {
+        resultBox.style.display = 'block';
+        resultBox.innerHTML = `<div style="padding:12px; border-radius:var(--radius-sm); background:#fef2f2; border:1px solid #fecaca; color:#b91c1c;">❌ ${err.message}</div>`;
+      } finally {
+        btn.disabled = false;
+      }
     });
   },
 

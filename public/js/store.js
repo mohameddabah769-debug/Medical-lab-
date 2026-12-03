@@ -115,7 +115,10 @@ class LabStore {
       this.state.role = me.role;
       this.state.permissions = me.permissions || [];
       this.state.inactivityTimeoutMinutes = me.inactivityTimeoutMinutes || 30;
-      await this.refreshAll();
+      this.state.mustChangePassword = me.user && me.user.must_change_password === 1;
+      if (!this.state.mustChangePassword) {
+        await this.refreshAll();
+      }
       this.resetInactivityTimer();
       return true;
     } catch {
@@ -135,10 +138,13 @@ class LabStore {
       this.state.role = data.role;
       this.state.permissions = data.permissions || [];
       this.state.inactivityTimeoutMinutes = data.inactivityTimeoutMinutes || 30;
+      this.state.mustChangePassword = data.mustChangePassword === true;
       localStorage.setItem(SESSION_TOKEN_KEY, data.token);
-      await this.refreshAll();
-      this.resetInactivityTimer();
-      return { success: true, user: data.user, role: data.role };
+      if (!this.state.mustChangePassword) {
+        await this.refreshAll();
+        this.resetInactivityTimer();
+      }
+      return { success: true, user: data.user, role: data.role, mustChangePassword: this.state.mustChangePassword };
     } catch (err) {
       return { success: false, message: err.message };
     }
@@ -344,10 +350,44 @@ class LabStore {
     return res;
   }
 
+  async restoreTest(id) {
+    const res = await this.apiFetch(`/api/catalog/tests/${encodeURIComponent(id)}/restore`, {
+      method: 'POST'
+    });
+    await this.refreshAll();
+    return res;
+  }
+
+  async importCatalogCsv(csvText) {
+    const res = await this.apiFetch('/api/catalog/import', {
+      method: 'POST',
+      body: JSON.stringify({ csv: csvText })
+    });
+    await this.refreshAll();
+    return res;
+  }
+
   async addPackage(pkgData) {
     const res = await this.apiFetch('/api/catalog/packages', {
       method: 'POST',
       body: JSON.stringify(pkgData)
+    });
+    await this.refreshAll();
+    return res;
+  }
+
+  async updatePackage(id, pkgData) {
+    const res = await this.apiFetch(`/api/catalog/packages/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(pkgData)
+    });
+    await this.refreshAll();
+    return res;
+  }
+
+  async deletePackage(id) {
+    const res = await this.apiFetch(`/api/catalog/packages/${encodeURIComponent(id)}`, {
+      method: 'DELETE'
     });
     await this.refreshAll();
     return res;

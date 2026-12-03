@@ -1583,53 +1583,10 @@ window.SEED_DATA = {
     }
   ],
 
-  // 8. أعضاء فريق العمل المسجلين
-  staff: [
-    {
-      id: "STAFF-101",
-      name: "أ.د أحمد المراغي",
-      username: "dr_ahmed",
-      password: "admin123",
-      role: "director",
-      phone: "01061615225",
-      email: "serum.lab@gmail.com",
-      status: "active",
-      joinedDate: "2024-01-15"
-    },
-    {
-      id: "STAFF-102",
-      name: "د. كريم ممدوح النجار",
-      username: "kareem_lab",
-      password: "tech123",
-      role: "technician",
-      phone: "01145678901",
-      email: "kareem.chem@royallab-eg.com",
-      status: "active",
-      joinedDate: "2024-03-01"
-    },
-    {
-      id: "STAFF-103",
-      name: "أ. دينا سامي محمود",
-      username: "dina_reception",
-      password: "recep123",
-      role: "receptionist",
-      phone: "01234567812",
-      email: "dina.sami@royallab-eg.com",
-      status: "active",
-      joinedDate: "2024-05-10"
-    },
-    {
-      id: "STAFF-104",
-      name: "أ. طارق مصطفى العوضي",
-      username: "tarek_finance",
-      password: "acc123",
-      role: "accountant",
-      phone: "01098765432",
-      email: "tarek.finance@royallab-eg.com",
-      status: "active",
-      joinedDate: "2024-06-20"
-    }
-  ],
+  // 8. أعضاء فريق العمل: أُزيلت بيانات الدخول الافتراضية من الريبو العام.
+  // النظام الجديد ينشئ أول حساب أدمن من متغيرات البيئة (ADMIN_USERNAME / ADMIN_PASSWORD)
+  // ويُجبر على تغيير كلمة السر عند أول دخول. تُدار باقي الحسابات من شاشة الموظفين داخل النظام.
+  staff: [],
 
-  currentUserId: "STAFF-101"
+  currentUserId: null
 };
