@@ -210,8 +210,30 @@ async function flagUsersWithDefaultPasswords() {
   }
 }
 
+// استرجاع كلمة سر الأدمن عند فقدانها: لو اتعيّن المتغير ADMIN_RESET_PASSWORD
+// تُعاد كلمة سر الحساب المحدد (افتراضياً admin) ويُلغى قفله ويُجبر على تغييرها عند أول دخول.
+// يجب حذف المتغير بعد أول دخول ناجح حتى لا تُعاد التصفيرة مع كل إعادة تشغيل.
+async function applyAdminPasswordReset() {
+  const newPass = String(process.env.ADMIN_RESET_PASSWORD || '').trim();
+  if (!newPass) return;
+  const username = String(process.env.ADMIN_RESET_USERNAME || 'admin').trim().toLowerCase();
+  if (newPass.length < 8) {
+    console.log('[security] ADMIN_RESET_PASSWORD أقل من 8 أحرف - تم تجاهلها.');
+    return;
+  }
+  const user = await db.get('SELECT id FROM users WHERE username = ?', username);
+  if (!user) {
+    console.log(`[security] ADMIN_RESET_PASSWORD: لا يوجد مستخدم بالاسم "${username}".`);
+    return;
+  }
+  const hash = bcrypt.hashSync(newPass, 10);
+  await db.run('UPDATE users SET password_hash = ?, must_change_password = 1, failed_attempts = 0, locked_until = NULL WHERE id = ?', hash, user.id);
+  console.log(`[security] تمت إعادة تعيين كلمة سر "${username}" من متغير البيئة. احذف المتغير بعد تسجيل الدخول.`);
+}
+
 module.exports = {
   ACTION_PERMISSIONS,
   seedDatabaseIfEmpty,
-  flagUsersWithDefaultPasswords
+  flagUsersWithDefaultPasswords,
+  applyAdminPasswordReset
 };
