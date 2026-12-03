@@ -1,6 +1,7 @@
 const path = require('path');
 const express = require('express');
 const { ready } = require('./db');
+const { applyCatalogMigration } = require('./catalogMigration');
 const { seedDatabaseIfEmpty, flagUsersWithDefaultPasswords, applyAdminPasswordReset } = require('./seed');
 const { scheduleDailyBackup } = require('./backup');
 
@@ -29,6 +30,7 @@ const bootPromise = (async () => {
   await seedDatabaseIfEmpty();
   await flagUsersWithDefaultPasswords();
   await applyAdminPasswordReset();
+  await applyCatalogMigration();
   scheduleDailyBackup();
 })();
 
