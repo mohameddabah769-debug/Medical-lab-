@@ -49,7 +49,7 @@ class LabApp {
       }
       this.syncLabProfileUI(window.store.state.labProfile);
       this.updateUserInterfaceForRole();
-      this.navigateTo(window.store.state.currentView || "dashboard");
+      this.navigateTo(this.getHashView() || window.store.state.currentView || "dashboard");
       this.updateSidebarBadges(window.store.state);
     } else {
       this.showLogin();
@@ -174,7 +174,7 @@ class LabApp {
           }
           this.syncLabProfileUI(window.store.state.labProfile);
           this.updateUserInterfaceForRole();
-          this.navigateTo(window.store.state.currentView || "dashboard");
+          this.navigateTo(this.getHashView() || window.store.state.currentView || "dashboard");
           this.showToast(`مرحباً بك ${result.user.name} في نظام المختبر`, "success");
           if (passwordInput) passwordInput.value = "";
         } else {
@@ -279,6 +279,11 @@ class LabApp {
     });
   }
 
+  getHashView() {
+    const m = (window.location.hash || "").match(/^#\/?([a-z-]+)$/);
+    return m && document.getElementById(`view-${m[1]}`) ? m[1] : null;
+  }
+
   navigateTo(viewName, syncStore = true) {
     // التحقق من صلاحيات الوصول للموديول
     if (viewName !== "dashboard" && !window.store.hasPermission(viewName)) {
@@ -287,6 +292,17 @@ class LabApp {
     }
 
     this.currentView = viewName;
+    // كل شاشة لها رابط خاص (#/catalog مثلاً) ليبقى التحديث والرجوع على نفس الشاشة
+    if (window.location.hash !== `#/${viewName}`) {
+      window.location.hash = `#/${viewName}`;
+    }
+    if (!this._hashListener) {
+      this._hashListener = true;
+      window.addEventListener("hashchange", () => {
+        const v = this.getHashView();
+        if (v && v !== this.currentView && window.store.state.user) this.navigateTo(v);
+      });
+    }
     if (syncStore) {
       window.store.state.currentView = viewName;
     }
